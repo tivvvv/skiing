@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#152b45">
+<title>雪线之上 - ALPENGLOW</title>
+<style>/*STYLE*/</style>
+</head>
+<body data-mode="menu">
+<canvas id="view"></canvas>
+<canvas id="depthPreview" width="1" height="1" hidden></canvas>
+<div id="shade"></div><div id="impact"></div>
+<div class="brand only-menu"><svg viewBox="0 0 62 40" fill="currentColor"><path d="M0 36 23 3l9 13-6 8-3-5L11 36zm19 0L42 3l20 33H50l-9-17-5 8h5l5 9z"/></svg><div>ALPENGLOW<small>雪 线 之 上</small></div></div>
+<div class="toolbar">
+  <div class="kit only-menu">
+    <span id="weather"></span>
+    <div class="equipment"><button id="skis" aria-pressed="true">双板</button><button id="board" aria-pressed="false">单板</button></div>
+  </div>
+  <button class="circle playing" id="camera" aria-label="切换视角" title="切换视角 C" data-svg="view"></button>
+  <button class="circle playing" id="photo" aria-label="回看与拍照" title="回看与拍照 V" data-svg="camera"></button>
+  <button class="circle" id="audio" aria-label="切换声音" title="声音 M" data-svg="sound"></button>
+  <button class="circle only-menu" id="settings" aria-label="滑行设置" title="滑行设置" data-svg="settings"></button>
+  <button class="circle" id="fullscreen" aria-label="全屏" title="全屏 F" data-svg="full"></button>
+  <button class="circle playing" id="pause" aria-label="暂停" title="暂停 Esc" data-svg="pause"></button>
+</div>
+<main class="only-menu">
+  <div class="category"><b id="index">01</b><span class="slash">/</span> <span id="total">04</span> <i></i><span id="slug"></span></div>
+  <h1 id="name">云海之脊</h1>
+  <div class="stats"><span id="level"></span><em></em><span><i data-svg="route"></i><span id="length"></span></span><em></em><span><i data-svg="drop"></i><span id="drop"></span></span></div>
+  <div class="actions">
+    <button class="primary" id="start">开始滑行 <i data-svg="fast"></i></button>
+    <button id="prev" class="square" aria-label="上一条雪道" title="上一条雪道 ←" data-svg="left"></button>
+    <button id="next" class="square" aria-label="下一条雪道" title="下一条雪道 →" data-svg="right"></button>
+  </div>
+  <div id="best"></div>
+</main>
+<div class="keys only-menu keyboard-tips">
+  <span><kbd>A</kbd><kbd>D</kbd>转弯</span>
+  <span><kbd>W</kbd>加速</span><span><kbd>S</kbd>刹车</span><span><kbd>空格</kbd>跳跃</span>
+</div>
+<div class="keys only-menu pad-tips">
+  <span><kbd>← →</kbd>选道</span>
+  <span><kbd>X</kbd>装备</span><span><kbd>A</kbd>出发</span>
+</div>
+<section class="playing" id="hud">
+  <div class="toprun">
+    <div><b id="current"></b><i data-svg="flag"></i><span id="gate"></span></div>
+    <div class="progress"><div id="bar"></div></div>
+    <div id="crossing"></div>
+    <div id="edge"><div class="lean"><i></i></div><span id="turn"></span></div>
+  </div>
+  <div class="clock"><span id="time">00:00.00</span><small id="toend"></small></div>
+  <div class="speedo">
+    <svg viewBox="0 0 192 140"><path id="rail" d="M 21,130 A 82,82 0 1 1 171,130" fill="none" stroke="#fff6" stroke-width="6"/><path d="M 21,130 A 82,82 0 1 1 171,130" fill="none" stroke="#ff5728" stroke-linecap="round" stroke-width="6" id="needle"/></svg>
+    <div class="value" id="speed">0</div><b>KM/H</b><div class="snow" id="snow">压雪道</div>
+  </div>
+  <div id="notice"></div>
+  <div id="help">
+    <span class="keyboard-tips">A / D 转向 | W 撑杖 / 收身 | Shift 后压 | S 刹车 | 空格 跳跃 | C 视角 | V 回看与拍照 | R 复位 | H 净屏</span>
+    <span class="pad-tips">左摇杆转向 | RT 加速 | LT 刹车 | LB 后压 | A 跳跃 | Y 视角 | RB 回看与拍照 | X 复位 | B 净屏 | 菜单键暂停</span>
+  </div>
+  <div id="minimap"><canvas width="320" height="500" id="map"></canvas><div><i data-svg="peak"></i><span id="alt"></span></div></div>
+</section>
+<section id="studio" aria-label="回看与拍照">
+  <div id="grid"></div>
+  <div class="photo-title"><strong>回看与拍照</strong><span id="shotInfo"></span></div>
+  <div id="film" role="group" aria-label="滑行回看" hidden>
+    <button id="playback" title="播放回看 P" aria-pressed="false"><i data-svg="play"></i>回看</button>
+    <input type="range" id="scrub" min="0" max="10000" value="10000" step="1" aria-label="选择回看时间">
+    <span id="offset"></span>
+    <button id="playRate" title="切换回看速度 T" aria-label="切换回看速度">0.5×</button>
+  </div>
+  <div class="photo-actions">
+    <button id="aperture" class="circle" aria-label="浅景深" aria-pressed="false" title="浅景深 B" data-svg="iris"></button>
+    <button id="gridSwitch" class="circle" aria-label="构图网格" aria-pressed="false" title="构图网格 G" data-svg="grid"></button>
+    <button id="hidePhoto" class="circle" aria-label="隐藏界面" title="隐藏界面 H" data-svg="eye"></button>
+    <button id="leavePhoto" title="返回 Esc"><i data-svg="play"></i><span>继续滑行</span></button>
+  </div>
+  <div class="photo-dock">
+    <div class="photo-tools">
+      <div id="angles" role="group" aria-label="拍摄角度">
+        <button title="侧拍 1">侧拍</button><button title="迎面 2">迎面</button>
+        <button title="俯拍 3">俯拍</button><button title="追随 4">追随</button>
+        <button title="环拍 5 - 回看时从身后绕到身前">环拍</button>
+        <button title="航拍 6 - 从高处回望滑行轨迹">航拍</button>
+      </div>
+      <button id="capture" title="保存照片 空格" aria-label="保存照片" data-svg="camera"></button>
+      <div class="zoom-strip">
+        <button id="farther" title="拉远" aria-label="拉远" data-svg="remove"></button>
+        <input id="zoom" aria-label="镜头远近" type="range" min="0" max="100" step="0.1">
+        <button id="closer" title="拉近" aria-label="拉近" data-svg="add"></button>
+      </div>
+    </div>
+    <div class="shot-hint">
+      <span id="saved" role="status"></span>
+      <span class="desktop-hint">拖动环绕 | 滚轮缩放 | P 回看 | 空格保存照片</span>
+      <span class="mobile-hint">拖动环绕 | 双指缩放 | 轻触快门保存</span>
+      <span class="pad-tips">左摇杆环绕 | 右摇杆选帧 | LB 回看 | Y 机位 | A 拍照 | B 返回</span>
+    </div>
+  </div>
+</section>
+<div class="touch playing">
+  <div class="steer" role="group" aria-label="左右滑动控制转向幅度">
+    <button data-key="KeyA" data-svg="left" aria-label="向左"></button><i></i><button data-key="KeyD" data-svg="right" aria-label="向右"></button>
+  </div>
+  <div class="actions-touch"><button class="rear" data-key="ShiftLeft">后压</button><button data-key="Space">跳跃</button><button data-key="KeyS">刹车</button><button data-key="KeyW">加速</button></div>
+</div>
+<div class="overlay" id="overlay" hidden>
+  <section id="panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <span class="cap" id="sub"></span><h2 id="modalTitle"></h2>
+    <div id="result"></div>
+    <div id="options">
+      <label>滑行视角<select id="camSelect"><option>跟随</option><option>远景</option><option>第一人称</option></select></label>
+      <label>画面质量<select id="quality"><option>自动</option><option>流畅</option><option>高清</option></select></label>
+      <label>转向辅助<input type="checkbox" id="assist" checked></label>
+      <label>滑行音效<input type="checkbox" id="soundToggle" checked></label>
+      <p id="hint">从同色的两面旗之间穿过, 争取更快到达终点.<br>开启转向辅助后, 松开方向键会逐渐回到雪道中央.</p>
+    </div>
+    <div class="resume">
+      <button class="primary" id="continue"></button>
+      <button id="pausePhoto"><i data-svg="camera"></i>回看与拍照</button>
+    </div>
+    <div class="foot"><button id="recover">回到雪道</button><button id="again">重新出发</button><button id="home">选择雪道</button></div>
+    <div class="pad-tips panel-tips"><kbd>A</kbd>确认<span><kbd>X</kbd>重开</span><span><kbd>B</kbd>选道</span></div>
+  </section>
+</div>
+<div id="loading"><div class="loadMark">ALPENGLOW</div><span id="status">正在准备雪场...</span></div>
+<script>/*SCRIPT*/</script>
+</body></html>

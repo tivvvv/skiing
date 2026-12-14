@@ -1,0 +1,25 @@
+# Installed dependencies and local Python tools
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+
+# Generated game, distribution bundles and test output
+/index.html
+/dist/
+/.cache/
+/coverage/
+/playwright-report/
+/test-results/
+*.log
+
+# Optional raw terrain download
+Copernicus_DSM_COG_*.tif
+
+# Local settings and secrets
+.DS_Store
+.idea/
+.vscode/
+.env
+.env.*
+!.env.example

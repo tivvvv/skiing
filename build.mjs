@@ -1,0 +1,11 @@
+import {build} from 'esbuild'
+import {readFile,writeFile} from 'node:fs/promises'
+import {fileURLToPath} from 'node:url'
+process.chdir(fileURLToPath(new URL('.',import.meta.url)))
+const result=await build({entryPoints:['src/main.js'],bundle:true,write:false,loader:{'.png':'dataurl','.bin':'binary'},target:['safari16','chrome108','firefox112'],minify:true,legalComments:'inline'})
+const read=p=>readFile(p,'utf8')
+const css=await read('src/style.css')
+const html=(await read('src/shell.html'))
+  .replace('/*STYLE*/',()=>''+css)
+  .replace('/*SCRIPT*/',()=>result.outputFiles[0].text.replaceAll('</script','<\\/script'))
+await writeFile('index.html',html+'\n<!--\n'+await read('assets/NOTICE.txt')+'\n'+await read('node_modules/three/LICENSE')+'\n-->\n')

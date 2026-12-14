@@ -1,0 +1,264 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {Box3,PerspectiveCamera,Ray,Vector3} from 'three'
+import {course,createRun} from '../src/world.js'
+import {createRider} from '../src/rider.js'
+import {cameraRig} from '../src/camera.js'
+import {motionClock} from '../src/motion.js'
+import {lodgeBoundary} from '../src/obstacles.js'
+
+test('a portrait approach shows both inside poles of a centered gate and keeps the rider legible',()=>{
+  const world=course(1),{p}=createRun(world),{root}=createRider()
+  const {x,s,r}=world.gates[0]
+  Object.assign(p,{idle:false,time:7,x,s:s-24,speed:24,y:world.height(x,s-24)})
+  for(const mode of [0,1]){
+    const camera=new PerspectiveCamera(48,1,.16,35000)
+    const rig=cameraRig(camera,world,root)
+    rig.reset(p)
+    for(const [width,height] of [[390,844],[320,568]]){
+      rig.update(p,mode,1,p.time,1/60,width,height)
+      camera.updateMatrixWorld()
+      for(const side of [-1,1]){
+        const pole=x+side*r
+        const marker=new Vector3(pole,world.height(pole,s)+1.89,-s).project(camera)
+        assert.ok(Math.abs(marker.x)<.91&&Math.abs(marker.y)<.92&&Math.abs(marker.z)<1)
+      }
+      const heel=new Vector3(p.x,p.y,-p.s).project(camera)
+      const head=new Vector3(p.x,p.y+1.45,-p.s).project(camera)
+      assert.ok((head.y-heel.y)*.5>(mode===0?.11:.05))
+    }
+  }
+})
+
+test('the follow and wide cameras stay clear of the slope and keep the boots in frame',()=>{
+  const {root}=createRider(),boot=new Vector3()
+  for(let i=0;i<4;i++){
+    const w=course(i),run=createRun(w),p=run.p
+    const rigs=[0,1].map(mode=>{
+      const camera=new PerspectiveCamera(48,1,.16,35000)
+      const rig=cameraRig(camera,w,root)
+      rig.reset(p)
+      return {camera,rig,mode}
+    })
+    p.speed=4;p.idle=false
+    for(let j=1;!p.done&&j<6500;j++){
+      const n=p.recoveries
+      const input={tuck:true,assist:true,turn:Math.sin(p.time*.8)*.37,jump:j%209===1}
+      for(let k=0;k<4;k++)run.step(1/120,input)
+      for(const {camera,rig,mode} of rigs){
+        if(n!==p.recoveries)rig.reset(p)
+        rig.update(p,mode,1,p.time,1/30,390,844)
+        camera.updateMatrixWorld()
+        const {x,y,z}=camera.position
+        assert.ok(y>w.height(x,-z)+1)
+        boot.set(p.x,p.y-p.sink,-p.s).project(camera)
+        assert.ok(Math.abs(boot.x)<.56&&boot.y>-.81&&boot.y<.15)
+      }
+    }
+    assert.equal(p.done,true)
+  }
+})
+
+test('a quick edge change crosses the portrait frame smoothly without delaying the turn',()=>{
+  const world=course(3),{root}=createRider(),boot=new Vector3()
+  for(const mode of [0,1])for(const hz of [30,60,120]){
+    const run=createRun(world),clock=motionClock(run)
+    Object.assign(run.p,{idle:false,board:true,speed:4})
+    const camera=new PerspectiveCamera(48,390/844,.16,35000)
+    const rig=cameraRig(camera,world,root)
+    rig.reset(run.p)
+    let x=0,velocity=0,peak=0,reach=0,cross
+    for(let i=0;i<2.75*hz;i++){
+      const t=i/hz,turn=t<.9||t>=1.95?1:-1
+      const p=clock.advance(1/hz,{turn,assist:true,progressiveTurn:true})
+      rig.update(p,mode,1,p.time,1/hz,390,844)
+      camera.updateMatrixWorld()
+      boot.set(p.x,p.y-p.sink,-p.s).project(camera)
+      // Measure lateral acceleration in half-screen widths per second squared.
+      const next=(boot.x-x)*hz
+      if(t>1.5)peak=Math.max(peak,Math.abs(next-velocity)*hz)
+      velocity=next;x=boot.x
+      if(t>2.15&&x<0&&cross===undefined)cross=p.time
+      if(t>1.5)reach=Math.max(reach,Math.abs(x))
+    }
+    assert.ok(peak<20)
+    assert.ok(reach>.17&&reach<.25)
+    assert.ok(cross>2.35&&cross<2.5)
+  }
+})
+
+test('a long jump in the basin leaves room below the board without pitching sharply at touchdown',()=>{
+  const w=course(3),{root}=createRider(),boot=new Vector3()
+  for(const hz of [30,60,120]){
+    const run=createRun(w),p=run.p,clock=motionClock(run)
+    // Approach the natural lip 25 m left of the centre line at 2510 m.
+    const s=2416,x=w.center(s)-25,yaw=Math.atan((w.center(s+18)-25-x)/18)
+    Object.assign(p,{idle:false,board:true,s,x,y:w.height(x,s),yaw,boardYaw:yaw,speed:32,time:17})
+    const rigs=[0,1].map(mode=>{
+      const camera=new PerspectiveCamera(48,1.6,.16,35000)
+      const rig=cameraRig(camera,w,root)
+      rig.reset(p)
+      return {camera,rig,mode}
+    })
+    let peak=0
+    for(let i=1;i<=hz*7;i++){
+      const turn=Math.atan((w.center(p.s+25)-25-p.x)/25)/1.17
+      const pose=clock.advance(1/hz,{tuck:true,turn,jump:p.s>=2507&&p.s<2511})
+      peak=Math.max(peak,pose.air)
+      for(const {camera,rig,mode} of rigs){
+        const angle=camera.rotation.x
+        rig.update(pose,mode,1,i/hz,1/hz,1440,900)
+        if(i<=hz)continue
+        camera.updateMatrixWorld()
+        boot.set(pose.x,pose.y-pose.sink,-pose.s).project(camera)
+        assert.ok(boot.y>-.75&&boot.y<0)
+        assert.ok(Math.abs(camera.rotation.x-angle)*hz<.42)
+      }
+    }
+    assert.ok(peak>4&&p.air===0)
+  }
+})
+
+test('the helmet view keeps real equipment visible, restores the outfit and retains shadows',()=>{
+  const w=course(0),run=createRun(w),p=run.p
+  const rider=createRider(),root=rider.root
+  const camera=new PerspectiveCamera(48,1,.16,35000)
+  const rig=cameraRig(camera,w,root)
+  const part=name=>root.getObjectByName(name)
+  const jacket=part('jacket'),original=jacket.material
+  const tip=new Vector3(),grip=new Vector3()
+  for(const board of [false,true]){
+    for(const hz of [20,60,120]){
+      run.reset()
+      p.speed=18;p.idle=false;p.board=board
+      rig.reset(p)
+      const dt=1/hz
+      for(let j=0;j<hz;j++){
+        for(let k=0;k<120/hz;k++)run.step(1/120,{tuck:true,assist:true})
+        root.position.set(p.x,p.y-p.sink,-p.s)
+        root.rotation.set(Math.atan((w.height(p.x,p.s+1)-w.height(p.x,p.s-1))*.5),-p.boardYaw,0,'YXZ')
+        rider.update(p,dt,p.time)
+        rig.update(p,2,1,p.time,dt,1440,860)
+      }
+      assert.ok(camera.position.y>p.y+.8)
+      assert.equal(jacket.material.colorWrite,false)
+      assert.ok(jacket.visible&&jacket.castShadow&&part('helmet').castShadow)
+      assert.equal(part('pole-left').visible,!board)
+      assert.ok(part('glove-left').getWorldPosition(grip).project(camera).x<0)
+      if(!board)assert.deepEqual(part('pole-left').position.toArray(),part('glove-left').position.toArray())
+      const deck=part(board?'snowboard':'ski-right')
+      deck.localToWorld(tip.set(0,board?.09:.15,board?-.86:-1)).project(camera)
+      assert.ok(deck.visible&&tip.y> -1&&tip.y<-.41,JSON.stringify(tip))
+      rider.update(p,dt,p.time)
+      rig.update(p,0,1,p.time,dt,1440,860)
+      assert.equal(jacket.material,original)
+      assert.ok(part('helmet').material.colorWrite)
+    }
+  }
+})
+
+test('turning across the edge of the run does not pitch the lens into distant cliffs',()=>{
+  for(const [route,s,turn] of [[0,1860,1],[2,1580,-1]])for(const mode of [0,2]){
+    const w=course(route),run=createRun(w),p=run.p
+    const x=w.center(s)
+    Object.assign(p,{idle:false,time:11,s,x,speed:34,y:w.height(x,s)})
+    const rigs=[w,{height:w.pisteBed}].map(world=>{
+      const rider=createRider(),camera=new PerspectiveCamera(48,1.6,.16,35000)
+      const rig=cameraRig(camera,world,rider.root)
+      rig.reset(p)
+      return {rider,camera,rig}
+    })
+    let frames=0
+    for(let i=0;i<180;i++){
+      for(let k=0;k<2;k++)run.step(1/120,{assist:true,tuck:true,turn})
+      if(p.recoveries)break
+      for(const {rider,camera,rig} of rigs){
+        rider.root.position.set(p.x,p.y-p.sink,-p.s)
+        rider.update(p,1/60,p.time)
+        rig.update(p,mode,1,p.time,1/60,1440,900)
+        const eye=camera.position
+        assert.ok(eye.y>w.height(eye.x,-eye.z)+.8)
+      }
+      const delta=rigs[0].camera.rotation.x-rigs[1].camera.rotation.x
+      assert.ok(Math.abs(delta)<.01)
+      frames++
+    }
+    assert.ok(frames>120)
+  }
+})
+
+test('both trailing cameras clear walls and overhanging roofs while rounding either corner',()=>{
+  const w={height:(x,s)=>-.28*s}
+  const boxes=[],ray=new Ray(),target=new Vector3(),hit=new Vector3()
+  const house=(x,s)=>{
+    const o=lodgeBoundary(x,s,w.height(x,s))
+    const box=(a,b,lo,hi)=>boxes.push(new Box3(
+      new Vector3(x-a,o.y+lo,-s-b),new Vector3(x+a,o.y+hi,-s+b)))
+    box(o.halfWidth,o.halfDepth,-4,o.eave)
+    box(o.roofWidth,o.roofDepth,o.eave,o.height)
+    return o
+  }
+  const {root}=createRider()
+  for(const side of [-1,1])for(const mode of [0,1])for(const hz of [30,120]){
+    boxes.length=0
+    const houses=[house(0,0),house(side*7,17)]
+    const camera=new PerspectiveCamera(48,1,.16,35000)
+    const rig=cameraRig(camera,w,root,houses),{p}=createRun(course(0))
+    Object.assign(p,{x:side*5.36,s:-9,yaw:side*.36,idle:false,speed:8})
+    rig.reset(p)
+    // Skim the first side wall, cut across the next porch, then
+    // straighten with the long arm still between the two buildings.
+    for(let i=0;i<hz*7;i++){
+      const t=i/hz
+      p.s=Math.min(11.44,-9+t*8)+Math.max(0,t-4)*8
+      p.x=side*(5.36-Math.min(6,Math.max(0,t-2.56)*4.5))
+      p.yaw=side*(t<2.56?.36:t<4?-1.32:0)
+      p.y=w.height(p.x,p.s)
+      rig.update(p,mode,1,t,1/hz,1440,900)
+      camera.updateMatrixWorld()
+      const eye=camera.position
+      assert.ok(eye.y>w.height(eye.x,-eye.z)+1)
+      // Pausing and redrawing the same pose must not wind the arm in.
+      const pose=camera.matrixWorld.clone()
+      rig.update(p,mode,1,t,0,1440,900)
+      camera.updateMatrixWorld()
+      assert.ok(camera.matrixWorld.equals(pose))
+      for(const h of [.1,1.55]){
+        target.set(p.x,p.y+h,-p.s)
+        ray.origin.copy(eye)
+        ray.direction.subVectors(target,eye).normalize()
+        for(const box of boxes){
+          assert.ok(!box.containsPoint(eye))
+          if(ray.intersectBox(box,hit))assert.ok(eye.distanceTo(hit)>eye.distanceTo(target))
+        }
+        target.project(camera)
+        assert.ok(Math.abs(target.x)<.6&&Math.abs(target.y)<.85)
+      }
+    }
+  }
+})
+
+test('recovery clears the camera deflection and leaves unobstructed framing exact',()=>{
+  const world=course(0),{p}=createRun(world)
+  const root=createRider().root
+  const camera=new PerspectiveCamera(),reference=new PerspectiveCamera()
+  const house=lodgeBoundary(0,320,world.height(0,320))
+  const rig=cameraRig(camera,world,root,[house])
+  const free=cameraRig(reference,world,root)
+  for(const mode of [0,1]){
+    Object.assign(p,{idle:false,x:5.9,s:323,y:world.height(5.9,323),speed:22,yaw:.45})
+    function frame(){
+      for(const r of [rig,free]){
+        r.reset(p)
+        r.update(p,mode,1,12,1/60,390,844)
+      }
+    }
+    frame()
+    assert.ok(!camera.position.equals(reference.position))
+    p.x=24;p.y=world.height(p.x,p.s)
+    frame()
+    assert.ok(camera.position.equals(reference.position))
+    assert.ok(camera.quaternion.equals(reference.quaternion))
+    assert.equal(camera.fov,reference.fov)
+  }
+})

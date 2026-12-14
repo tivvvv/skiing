@@ -1,0 +1,3 @@
+Terrain data (modified)
+produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+The Licensor, the European Union, ESA and other entities involved in the Copernicus programme or delivery of the data are not liable for any aspect of the Copernicus WorldDEM-30 or its use. The illustrated courses are fictional.
