@@ -1,11 +1,100 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {Box3,PerspectiveCamera,Ray,Vector3} from 'three'
+import {Box3,PerspectiveCamera,Plane,Ray,Vector3} from 'three'
 import {course,createRun} from '../src/world.js'
-import {createRider} from '../src/rider.js'
+import {createRider,placeRider} from '../src/rider.js'
 import {cameraRig} from '../src/camera.js'
 import {motionClock} from '../src/motion.js'
 import {lodgeBoundary} from '../src/obstacles.js'
+
+test('a fast tuck increases near-snow parallax without a lens zoom',()=>{
+  const {root}=createRider(),{p}=createRun(course(0))
+  const world={height:(x,s)=>-.3*s}
+  const surface=new Plane(new Vector3(0,1,-.3).normalize(),0)
+  function pass(speed,tuck){
+    const camera=new PerspectiveCamera(48,1.6,.16,35000)
+    const rig=cameraRig(camera,world,root)
+    Object.assign(p,{s:0,x:0,y:0,idle:false,tuck,speed})
+    rig.reset(p)
+    function draw(){
+      rig.update(p,0,1,p.time,1/60,1440,900)
+      camera.updateMatrixWorld()
+    }
+    draw()
+    const near=new Vector3(.75,-.64,0)
+    const dir=near.clone().unproject(camera).sub(camera.position).normalize()
+    const mark=new Ray(camera.position,dir).intersectPlane(surface,new Vector3())
+    p.s+=speed/60/Math.hypot(1,.3)
+    p.y=world.height(p.x,p.s)
+    draw()
+    mark.project(camera)
+    return {motion:Math.hypot(mark.x-near.x,mark.y-near.y),lens:camera.fov}
+  }
+  assert.deepEqual(pass(7,1),pass(7,0))
+  const high=pass(36,0),tuck=pass(36,1)
+  assert.equal(high.lens,tuck.lens)
+  assert.ok(tuck.motion>high.motion*1.15&&tuck.motion<high.motion*1.35)
+})
+
+test('a landing compresses the camera once and leaves the horizon level',()=>{
+  const {root}=createRider(),{p}=createRun(course(0))
+  const world={height:()=>0}
+  for(const hz of [20,30,60,120])for(const mode of [0,1]){
+    const camera=new PerspectiveCamera(48,1.6,.16,35000)
+    const rig=cameraRig(camera,world,root)
+    Object.assign(p,{idle:false,speed:32,tuck:1,impact:0})
+    rig.reset(p)
+    const frame=dt=>rig.update(p,mode,1,p.time,dt,1440,900)
+    frame(0)
+    const height=camera.position.y,pitch=camera.rotation.x
+    let peak=0,when=0,previous=0
+    for(let i=0;i<=hz;i++){
+      p.impact=Math.max(0,1-i/hz*3.2)
+      frame(1/hz)
+      const dip=height-camera.position.y
+      assert.ok(Math.abs(camera.rotation.x-pitch)<.0002)
+      if(i<.15*hz){
+        frame(0)
+        assert.equal(height-camera.position.y,dip)
+      }
+      if(dip>peak){peak=dip;when=i/hz}
+      else assert.ok(dip<=previous+1e-7)
+      previous=dip
+    }
+    assert.ok(when>.06&&when<.16)
+    assert.ok(mode===0?peak>.13&&peak<.16:peak>.06&&peak<.08)
+    assert.ok(previous<1e-5)
+  }
+})
+
+test('the chase lens frames the full skier against the slope as speed rises',()=>{
+  const world=course(1),{p}=createRun(world),rider=createRider()
+  const {x,s}=world.gates[0]
+  const helmet=rider.root.getObjectByName('helmet')
+  const camera=new PerspectiveCamera(48,1,.16,35000)
+  const rig=cameraRig(camera,world,rider.root)
+  Object.assign(p,{idle:false,x,s:s-24,y:world.height(x,s-24),tuck:1})
+  for(const board of [false,true]){
+    p.board=board
+    function frame(speed,mode,width=1440,height=900){
+      p.speed=speed
+      placeRider(rider.root,world.height,p)
+      rider.update(p,0,0)
+      rig.reset(p)
+      rig.update(p,mode,1,0,1/60,width,height)
+      camera.updateMatrixWorld()
+      const boot=rider.root.getWorldPosition(new Vector3()).project(camera)
+      const top=helmet.localToWorld(new Vector3(0,.255,0)).project(camera)
+      assert.ok(Math.abs(boot.x)<.02&&boot.y>-.59&&boot.y<-.31)
+      return (top.y-boot.y)*.5
+    }
+    const cruise=frame(24,0),fast=frame(34,0),wide=frame(24,1)
+    assert.ok(cruise>.09&&cruise<.12)
+    assert.ok(fast>.075&&fast<cruise-.005)
+    assert.ok(wide>.05&&wide<cruise-.02)
+    assert.ok(frame(24,0,390,844)>cruise+.012)
+  }
+})
 
 test('a portrait approach shows both inside poles of a centered gate and keeps the rider legible',()=>{
   const world=course(1),{p}=createRun(world),{root}=createRider()
@@ -116,6 +205,32 @@ test('a long jump in the basin leaves room below the board without pitching shar
       }
     }
     assert.ok(peak>4&&p.air===0)
+  }
+})
+
+test('the low chase arm clears the icefall rollers without snapping up at the clearance limit',()=>{
+  const w=course(2),{root}=createRider()
+  for(const hz of [30,60,120]){
+    const run=createRun(w),clock=motionClock(run)
+    const camera=new PerspectiveCamera(48,1.6,.16,35000)
+    const rig=cameraRig(camera,w,root)
+    const s=2200,x=w.center(s),yaw=Math.atan((w.center(s+30)-x)/30)
+    Object.assign(run.p,{idle:false,time:42,x,s,y:w.height(x,s),yaw,boardYaw:yaw,speed:36,tuck:1})
+    rig.reset(run.p)
+    let velocity=0,minClearance=Infinity
+    for(let i=0;i<6*hz;i++){
+      const p=clock.advance(1/hz,{assist:true,tuck:true})
+      const eye=camera.position,y=eye.y,pitch=camera.rotation.x
+      rig.update(p,0,1,p.time,1/hz,1440,900)
+      const next=(eye.y-y)*hz
+      if(i>hz){
+        minClearance=Math.min(minClearance,eye.y-w.height(eye.x,-eye.z))
+        assert.ok(Math.abs(next-velocity)*hz<150)
+        assert.ok(Math.abs(camera.rotation.x-pitch)*hz<.3)
+      }
+      velocity=next
+    }
+    assert.ok(minClearance>1&&minClearance<1.2)
   }
 })
 

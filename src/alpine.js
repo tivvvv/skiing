@@ -15,6 +15,7 @@ import {snowFragment,snowShadows} from './surface.js'
 import {snowfallFog} from './mist.js'
 import {valleyCover,sunrise} from './valleyshade.js'
 import {debris} from './moraine.js'
+import {beamGLSL,createBeam} from './headlamp.js'
 
 const weather={value:0},clock={value:0},lightDir={value:new T.Vector3()}
 const grainTravel={value:new T.Vector4(0,-1,0,0)}
@@ -55,8 +56,9 @@ export function atmosphere(scene,world){
   const basin=world.freeride||world.index===2?valleyCover(world):null
   scene.userData.shadowAt=basin?.shadowAt
   scene.userData.weather=0
+  scene.userData.beam=createBeam()
   const bloom=glare(scene)
-  const snow=flakes(scene)
+  const snow=flakes(scene,lightDir)
   const back=massif(scene,world,weather,noise(),clock)
   const sky=new T.Mesh(new T.SphereGeometry(30000,64,40),new T.ShaderMaterial({
     side:T.BackSide, depthWrite:false,fog:false,
@@ -85,7 +87,6 @@ export function atmosphere(scene,world){
     // Every vertex of the rear wall lies above the start. A downhill
     // view needs none of it, even if a tile sphere straddles the camera.
     if(back)back.visible=firstStrip(camera)===-Infinity
-    snow(m===2,t,res,camera.position)
     const dusk=m===1,storm=m===2,night=m===3
     bloom(camera,width,res,dusk)
     clock.value=t
@@ -113,6 +114,7 @@ export function atmosphere(scene,world){
       scene.fog.density=world.freeride?(storm?.00241:.00126):storm?.00354:dusk?.00265:.00288
     }
     const shade=basin?basin.shadowAt(p.x,p.s,m):0
+    snow(m,t,res,camera.position,shade,p.at!==undefined)
     scene.userData.shelter=shade
     sun.intensity=direct*(1-.85*shade)
     sky.position.copy(camera.position)
@@ -159,6 +161,7 @@ function snowMaterial(scene,world,trees){
     shader.uniforms.reliefMap={value:iceMap()}
     shader.uniforms.iceGrains={value:crystals}
     shader.uniforms.grainTravel=grainTravel
+    Object.assign(shader.uniforms,scene.userData.beam)
     shader.uniforms.canopy={value:cover}
     shader.uniforms.size={value:new T.Vector2(cover.image.width,cover.image.height)}
     shader.uniforms.grain={value:noise()};shader.uniforms.weather=weather
@@ -218,6 +221,7 @@ function snowMaterial(scene,world,trees){
         uniform sampler2D iceGrains;
         uniform vec4 grainTravel;
         ${snowShadows}
+        ${beamGLSL}
         ${snowfallFog}
         #ifdef VALLEY
           uniform sampler2D drifts;

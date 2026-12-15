@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {DoubleSide,Line3,Raycaster,ShaderLib,Vector3} from 'three'
+import {DoubleSide,Line3,PerspectiveCamera,Raycaster,ShaderLib,Vector3} from 'three'
+import {cameraRig} from '../src/camera.js'
 import {createRider} from '../src/rider.js'
 import {createRun} from '../src/world.js'
 import {motionClock} from '../src/motion.js'
@@ -40,6 +41,46 @@ test('the outside leg extends while the inside knee folds through a fast carve',
   for(const turn of [-1,1]){
     advance({speed:26,tuck:1,steer:turn,carve:.94*turn,slip:.27*turn,load:1.26})
     assert.ok(turn*(kneeAngle('left')-kneeAngle('right'))>.3)
+  }
+})
+
+test('crossing a flat base releases the tuck before the next edge takes the load',()=>{
+  for(const board of [false,true]){
+    const {advance,part}=pose()
+    const helmet=part('helmet'),hips=part('pelvis')
+    const height=()=>helmet.getWorldPosition(new Vector3()).y
+    const handSpan=()=>part('glove-left').position.distanceTo(part('glove-right').position)
+    const hold=turn=>({speed:24,tuck:1,board,steer:turn,carve:turn,slip:.18*turn,load:1})
+    advance(hold(1))
+    const entry=height(),side=hips.position.x,span=handSpan()
+    let peak=entry,widest=span
+    for(let i=1;i<=30;i++){
+      advance(hold(Math.max(-1,1-i/8)),1)
+      peak=Math.max(peak,height())
+      widest=Math.max(widest,handSpan())
+    }
+    advance(hold(-1))
+    assert.ok(peak>Math.max(entry,height())+.11)
+    assert.ok(side-hips.position.x>.77)
+    if(board)assert.ok(widest>Math.max(span,handSpan())+.09)
+  }
+})
+
+test('both knees absorb the slope load and retain bend on an unweighted outside ski',()=>{
+  const {advance,kneeAngle,part}=pose()
+  const run={speed:21}
+  advance({...run,load:.65})
+  const high=part('pelvis').position.y
+  advance({...run,load:1.6},7)
+  assert.ok(high-part('pelvis').position.y>.045)
+  for(const turn of [-1,1]){
+    advance({...run,steer:turn,carve:turn,load:.65})
+    for(const side of ['left','right']){
+      assert.ok(kneeAngle(side)<2.86)
+      for(const bone of ['shin','thigh']){
+        assert.ok(Math.abs(part(bone+'-'+side).scale.y-1)<.02)
+      }
+    }
   }
 })
 
@@ -317,6 +358,48 @@ test('landing bends the knees, then returns the helmet to its gliding height',()
   assert.ok(Math.abs(height()-neutral)<.025)
 })
 
+test('a fast jump gathers the knees near the apex and reaches out before the landing',()=>{
+  const {root,update}=createRider()
+  const hips=root.getObjectByName('pelvis'),helmet=root.getObjectByName('helmet')
+  const hands=['left','right'].map(s=>root.getObjectByName('glove-'+s))
+  const knees=['left','right'].map(s=>root.getObjectByName('thigh-'+s))
+  function flight(board,hz){
+    const run=createRun({height:(x,s)=>-.22*s,center:()=>0,width:()=>85,gates:[],length:500})
+    Object.assign(run.p,{speed:28,idle:false,board})
+    let tick=0
+    const clock=motionClock({p:run.p,step:dt=>run.step(dt,{tuck:true,jump:++tick===121})})
+    update(run.p,0,0)
+    const frames=new Map()
+    for(let i=1;i<=hz*2.5;i++){
+      const p=clock.advance(1/hz,{})
+      update(p,1/hz,i/hz)
+      if(i<hz)continue
+      const head=helmet.getWorldPosition(new Vector3())
+      frames.set(i*120/hz,{head,y:hips.position.y,air:p.air,velocity:p.jump})
+      for(const [j,knee] of knees.entries()){
+        assert.ok(Math.abs(knee.scale.y-1)<.02)
+        assert.ok(hands[j].position.distanceTo(knee.position)>.25)
+      }
+    }
+    return frames
+  }
+  for(const board of [false,true]){
+    const ref=flight(board,120)
+    for(const hz of [20,60]){
+      const frames=flight(board,hz)
+      for(const [tick,{head}] of frames)assert.ok(head.distanceTo(ref.get(tick).head)<.025)
+      if(hz!==60)continue
+      const poses=[...frames.values()]
+      const apex=poses.find(p=>p.air>1&&p.velocity<=0)
+      const reach=poses.find(p=>p.air<.45&&p.velocity<-3)
+      const contact=poses.findIndex((p,i)=>i&&p.air===0&&poses[i-1].air>0)
+      assert.ok(reach.y>apex.y+.1)
+      assert.ok(contact>0&&poses[contact+6].y<poses[0].y-.05)
+      for(let i=contact;i<=contact+8;i++)assert.ok(poses[i-1].head.y-poses[i].head.y<.08)
+    }
+  }
+})
+
 test('restart and recovery clear the preceding edge on the first displayed frame',()=>{
   const {advance,part}=pose()
   for(const board of [false,true]){
@@ -407,6 +490,10 @@ test('the shared woven fabric keeps orange shoulder caps and releases its textur
 test('the toric lens clears the helmet, strap and gasket around the full rim',()=>{
   const {part}=pose(),helmet=part('helmet')
   helmet.updateWorldMatrix(true,false)
+  const lamp=part('headlamp')
+  lamp.updateMatrix()
+  lamp.geometry.computeBoundingBox()
+  const brow=lamp.geometry.boundingBox.clone().applyMatrix4(lamp.matrix).min.y
   const {coating,normal,position}=helmet.geometry.attributes
   const ray=new Raycaster(),point=new Vector3(),n=new Vector3()
   ray.far=.2997
@@ -415,6 +502,7 @@ test('the toric lens clears the helmet, strap and gasket around the full rim',()
   for(let i=0;i<coating.count;i++){
     const glass=coating.getX(i)
     if(!glass)continue
+    assert.ok(position.getY(i)+.01<brow)
     n.fromBufferAttribute(normal,i)
     assert.ok(Math.abs(n.length()-1)<1e-5)
     span=Math.max(span,Math.abs(n.x))
@@ -429,6 +517,38 @@ test('the toric lens clears the helmet, strap and gasket around the full rim',()
     }
   }
   assert.ok(edge>40&&span>.88&&roll>.4)
+})
+
+test('the headlamp follows the replayed helmet without blocking the visor or changing the beam origin',()=>{
+  const {root,update,record,seek,clearHistory}=createRider()
+  const helmet=root.getObjectByName('helmet'),lamp=root.getObjectByName('headlamp')
+  assert.ok(!lamp.visible)
+  const world={height:()=>0,center:()=>0,width:()=>25,gates:[],length:140}
+  const rig=cameraRig(new PerspectiveCamera(),world,root)
+  const eye=()=>lamp.getWorldPosition(new Vector3())
+  for(const board of [false,true]){
+    const {p}=createRun(world)
+    Object.assign(p,{idle:false,board,speed:18,steer:.72,carve:.8,weather:3})
+    clearHistory()
+    rig.reset(p)
+    update(p,1/60,1)
+    record(1)
+    const before=eye()
+    assert.ok(lamp.visible)
+    assert.ok(helmet.worldToLocal(before.clone()).distanceTo(new Vector3(0,.18,-.205))<1e-10)
+    rig.update(p,2,1,1,1/60,1440,860)
+    assert.ok(!lamp.visible)
+    assert.ok(eye().distanceTo(before)<1e-10)
+    rig.reveal()
+    update({...p,carve:-1},.05,1.05)
+    record(1.05)
+    assert.ok(eye().distanceTo(before)>.01)
+    for(const weather of [0,1,2,3]){
+      assert.ok(seek({...p,weather},1))
+      assert.equal(lamp.visible,weather===3)
+      assert.ok(eye().distanceTo(before)<1e-10)
+    }
+  }
 })
 
 test('the reflective coating shares live sky inputs and stays off the frame and ski poles',()=>{

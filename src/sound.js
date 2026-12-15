@@ -55,11 +55,21 @@ function impulse(ctx,poles){
   return buf
 }
 
+// Sample pressure fluctuations by distance, so a slower pass through
+// the same patch stretches the sound. Smooth between neighbouring cells.
+function pressureAt(x){
+  const i=Math.floor(x),t=x-i
+  const a=Math.imul(i,0x9e3779b9),b=Math.imul(i+1,0x9e3779b9)
+  const lo=Math.imul(a^(a>>>16),0x45d9f3b)
+  const hi=Math.imul(b^(b>>>16),0x45d9f3b)
+  return (lo+(hi-lo)*t*t*(3-2*t))/2147483648
+}
+
 // Six continuous voices, with surface pressure shared with the spray.
 // Only allocate the context and its buffers after sound is enabled.
 export function createSkiSound(contact){
   let ctx,master,pan,wind,air,edge,swish,crunch,flex,landing,plant,on=false
-  let hits,gate=-Infinity
+  let hits,gate=-Infinity,lastContact=-Infinity,grip=0
   function init(){
     const Audio=window.AudioContext||window.webkitAudioContext
     if(!Audio)return
@@ -77,6 +87,12 @@ export function createSkiSound(contact){
       src.buffer=buffer
       src.loop=true
       src.playbackRate.value=rate
+      // The lowest pressure is shared by both ears. The brighter air
+      // above it remains wide and uncorrelated.
+      if(type==='lowpass'){
+        eq.channelCountMode='explicit'
+        eq.channelCount=1
+      }
       eq.type=type
       eq.frequency.value=hz
       eq.Q.value=q
@@ -97,11 +113,14 @@ export function createSkiSound(contact){
     crunch=layer(grains,'bandpass',1420,1.39,.71,true)
     flex=layer(grains,'bandpass',260,1.04,.43)
   }
-  // Let the audio clock release the transient even on a slow video frame.
+  // Play each impact on the audio clock so a slow render cannot cut it short.
   function strike(buffer,amp,pitch){
     const src=ctx.createBufferSource(),gain=ctx.createGain()
     src.buffer=buffer
     src.playbackRate.value=pitch
+    // Keep the first crack intact, then lower and stretch the thud
+    // as the snow compresses. Pole taps stay short and dry.
+    if(buffer===landing)src.playbackRate.setTargetAtTime(pitch*.73,ctx.currentTime+.018,.083)
     gain.gain.value=amp
     src.connect(gain).connect(master)
     src.start(ctx.currentTime)
@@ -110,41 +129,72 @@ export function createSkiSound(contact){
     if(enabled&&!ctx)init()
     if(!ctx)return
     if(enabled&&ctx.state!=='running')ctx.resume().catch(()=>{})
-    if(!enabled){hits=undefined;gate=-Infinity}
+    if(!enabled){hits=undefined;gate=lastContact=-Infinity}
     on=enabled
     master.gain.setTargetAtTime(on ? .62 : 0,ctx.currentTime,.038)
   }
   function update(p,hit,gust=1){
     if(!on)return
     const {shear,side,depth,load}=contact(p)
-    const v=p.idle?0:clamp(p.speed/33)
+    const speed=p.idle?0:p.speed
+    const v=clamp(speed/33)
     const weight=p.air>.01 ? 0 : Math.sqrt(load*v)
     const skid=clamp(1.7*abs(sin(p.slip))+.85*p.brake)
     const bite=abs(p.carve)*(1-skid)
     const sink=clamp((p.sink||0)*4)
     const hard=(1-.81*depth)*(1-.26*sink)
     const pressure=weight*(1+.15*clamp(p.load-1))
-    const chatter=.89+.07*sin(p.s*3.7+p.x*2.2)+.07*sin(p.s*1.17)
     const board=p.board
     const now=ctx.currentTime
     // A gate briefly buffets the wind on a successful crossing.
     if(p.hits>hits)gate=now
     hits=p.hits
     const wake=clamp(1-(now-gate)*4)**2*v
-    wind((.09+.43*v)*(.38+.48*gust),215+275*v)
-    air(.007+v*v*.17+.31*wake,625+490*v+840*wake,wake ? .024 : .055)
+    // Keep the airflow rising after the edge load levels off. A tuck
+    // shelters the ears until the rider opens out into the next turn.
+    const fast=clamp((speed-26)/17)
+    const flow=v*(.96+.081*fast)
+    const tuck=clamp(p.tuck||0)*(1-.65*shear)
+    const rolling=pressureAt(.087*p.s+.062*p.x)
+    const ripple=pressureAt(.216*p.s-.141*p.x+47)
+    const crust=pressureAt(.49*p.s+.27*p.x+113)
+    const buffet=flow*(.137*rolling+.104*ripple)
+    // Retain the energy of the two independent noise channels after
+    // downmixing the rumble. Vary the read speeds to break up the loops.
+    wind(Math.SQRT2*(.09+.43*flow)*(.38+.48*gust)*(1+buffet-.073*tuck),
+      215+275*flow*(1+.91*buffet),.065,.596+.046*fast-.145*buffet)
+    air(.007+flow*flow*.17*(.84+.16*gust-.19*tuck+1.35*buffet)+.31*wake,
+      625+flow*(470+115*fast-158*tuck)+840*wake,wake ? .024 : .055,
+      .895+.066*flow+.18*buffet+.063*wake)
+
+    // Compare the instantaneous edge load with its short moving average.
+    // Catch the bite on the way in and let loose snow wash off on release.
+    const drive=weight*(.68*shear+.32*bite)
+    const dt=now-lastContact
+    if(!weight||dt>.32)grip=drive
+    else grip+=(drive-grip)*(1-Math.exp(-dt/.135))
+    lastContact=now
+    const settle=clamp(p.impact||hit||0)
+    const attack=clamp((drive-grip)*1.9)*(1-.66*settle)
+    const release=clamp(grip-drive)
+    const loose=depth*(.155*crust+.133*ripple)
+    const chatter=.909+.128*crust+.079*ripple
 
     // A clean cut whistles higher. Sideways travel replaces that edge
     // with a coarse scrape. A single wide board has a lower body resonance.
-    const cut=pressure*(.24+.62*shear+.16*bite-.21*skid)*hard
-    const drag=pressure*(.10+.22*shear+.78*skid)*hard
-    const rush=weight*(.16+.66*shear+.71*depth+.14*skid*hard)
+    const cut=pressure*(.24+.62*shear+.16*bite-.21*skid+.23*attack)*hard
+    const scrape=(.10+.22*shear+.78*skid+.23*attack)*hard
+    const drag=pressure*(scrape+depth*(.33+.26*shear+.17*sink))
+    const rush=weight*(.16+.66*shear+.68*depth+.14*skid*hard+.34*release+
+      settle*(.13+.29*depth))
     pan?.pan.setTargetAtTime(-side*.43,now,.07)
-    edge(cut*(board ? .26 : .33)*chatter,(board?1270:1680)+1860*v+490*bite-760*depth,.023)
-    crunch(drag*(board ? .37 : .40)*chatter,(board?820:1190)+745*v-390*depth,.017,
-      .42+.43*v+.21*skid)
-    swish(rush*(.43+.205*depth),(board?540:610)+260*v-240*depth-52*sink,weight ? .042 : .066)
-    flex(pressure*(board ? .43 : .30)*(.33+.52*shear+.64*depth+.13*sink),
+    edge(cut*(board ? .26 : .33)*chatter,(board?1270:1680)+1860*v+490*bite-760*depth+340*attack,
+      .023,.91+.105*v+.056*bite+.032*ripple)
+    crunch(drag*(board ? .37 : .40)*chatter,(board?820:1190)+745*v-619*depth,.017,
+      .42+.43*v+.21*skid-.13*depth+.04*ripple)
+    swish(rush*(.43+.195*depth)*(1+loose),(board?540:610)+260*v-240*depth-52*sink,
+      weight ? .042 : .066,.77+.105*v-.045*depth+.03*rolling)
+    flex(pressure*(board ? .43 : .30)*(.33+.52*shear+.64*depth+.13*sink+.19*attack),
       (board?138:238)+105*v-57*depth,.033)
 
     if(hit>0)strike(landing,clamp(hit)*(1-.23*depth),(board ? .87 : 1)-.21*depth+.035*sin(p.s))

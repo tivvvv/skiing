@@ -157,8 +157,7 @@ export function photoStudio({invalidate,exit,clean,draw}){
     const exportScale=exportRatio(innerWidth,innerHeight,mobile,gl.getParameter(gl.MAX_RENDERBUFFER_SIZE))
     const file='Alpenglow-'+world.slug.replaceAll(' ','-')+'-'+Date.now()+'.png'
     try{
-      // Render at the target resolution, even when the game has reduced
-      // its resolution. Grab the drawing buffer before the frame presents.
+      // Capture at the export resolution before the frame presents.
       renderer.setDrawingBufferSize(innerWidth,innerHeight,exportScale)
       const image=exposure(32)
       const {width,height}=canvas

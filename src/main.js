@@ -6,19 +6,20 @@ import {piste} from './piste.js'
 import {createRider,placeRider} from './rider.js'
 import {createEffects} from './effects.js'
 import {createForest} from './forest.js'
+import {createGroves} from './groves.js'
 import {createLodges} from './lodges.js'
 import {createLift} from './lift.js'
 import {icon} from './icons.js'
 import {routeMap} from './minimap.js'
-import {resolution} from './quality.js'
 import {cameraRig} from './camera.js'
 import {motionClock} from './motion.js'
 import {controls,bindTouch} from './controls.js'
 import {createGamepad} from './gamepad.js'
-import {sessionSettings} from './session.js'
+import {sessionSettings,nextWeather} from './session.js'
 import {photoStudio} from './photo.js'
 import {createReplay} from './replay.js'
-import {bindRiderShadow} from './snowprint.js'
+import {bindPoleBaskets} from './snowprint.js'
+import {aimBeam,beamHaze} from './headlamp.js'
 
 const $=s=>document.getElementById(s)
 const obj=(k,v)=>{if($(k).textContent!==v)$(k).textContent=v}
@@ -35,8 +36,12 @@ try{
   saved=JSON.parse(localStorage.getItem('alpenglow-options-v1'))
   Object.assign(bests,JSON.parse(localStorage.getItem('alpenglow-pb-v1')))
 }catch{}
-const {weather,cfg}=sessionSettings(saved)
-$('weather').innerHTML=icon(['sun','dusk','snow','moon'][weather])+['晴空','晚霞','飘雪','极光'][weather]
+let {weather,cfg}=sessionSettings(saved)
+const weatherNames=['晴空','晚霞','飘雪','极光']
+function showWeather(){
+  $('weather').innerHTML=icon(['sun','dusk','snow','moon'][weather])+weatherNames[weather]
+}
+showWeather()
 function save(){
   try{
     localStorage.setItem('alpenglow-options-v1',JSON.stringify(cfg))
@@ -48,8 +53,8 @@ const clock=t=>{
   return nn(c/6000)+':'+nn(c/100%60)+'.'+nn(c%100)
 }
 let scene,camera,renderer,rider,world,run,p,fx,land,sky,forest,lift,lodges,drawMap,updatePiste,updateIce,mode='menu'
-let elapsed=0,transition=0,rig,stale=true
-let last=0,motion,driving,quality,nextResize=false
+let elapsed=0,transition=0,rig,lamp,stale=true
+let last=0,motion,driving,nextResize=false
 let displayed,previousMode,previousClean,photoTime,rewound
 const replay=createReplay()
 const studio=photoStudio({
@@ -63,6 +68,7 @@ const studio=photoStudio({
       pose.weather=weather
       placeRider(rider.root,world.height,pose,pose.transition)
       if(!rider.seek(pose,pose.riderTime))rider.update(pose,0,elapsed)
+      aimBeam(scene.userData.beam,lamp,world,pose)
       lift.update(pose.at,pose,290)
       lodges.update(pose.s,pose.at,290)
       forest.update(pose.s,pose.x,pose.y-pose.sink,290)
@@ -78,7 +84,7 @@ const studio=photoStudio({
       // In Three r180 the previous shadow pass and the next colour
       // pass share a frame ID. After a seek, a flag may have left the
       // shadow frustum and still need its new vertex data uploaded.
-      if(renderer.shadowMap.enabled)renderer.info.render.frame++
+      renderer.info.render.frame++
       photoTime=pose.at
     }
     renderer.render(scene,lens)
@@ -87,21 +93,7 @@ const studio=photoStudio({
 const map=$('map').getContext('2d'),rail=$('rail').getTotalLength()
 $('needle').style.strokeDasharray=rail
 function resize(){
-  quality=resolution(innerWidth,innerHeight,devicePixelRatio,cfg.q)
-  renderer.setDrawingBufferSize(innerWidth,innerHeight,quality.ratio)
-  const shadows=cfg.q!==1
-  if(renderer.shadowMap.enabled!==shadows){
-    renderer.shadowMap.enabled=shadows
-    // r180 bakes USE_SHADOWMAP into each material program. A quality
-    // switch must not leave a frozen shadow from the last rendered frame.
-    const materials=new Set()
-    rig?.reveal()
-    scene?.traverse(({material})=>{
-      if(Array.isArray(material))for(const m of material)materials.add(m)
-      else if(material)materials.add(material)
-    })
-    for(const m of materials)m.needsUpdate=true
-  }
+  renderer.setDrawingBufferSize(innerWidth,innerHeight,Math.min(devicePixelRatio,2.25))
   camera.aspect=innerWidth/innerHeight
   camera.updateProjectionMatrix()
   stale=true
@@ -134,7 +126,8 @@ function load(i){
 
   updatePiste=world.freeride?null:piste(scene,world)
   if(world.freeride){
-    lift=lodges=forest={obstacles:[],update(){}}
+    lift=lodges={obstacles:[],update(){}}
+    forest=createGroves(scene,world)
   }else{
     lift=createLift(scene,world)
     lodges=createLodges(scene,world)
@@ -146,8 +139,10 @@ function load(i){
   land=terrain(scene,world,forest.obstacles);land.update(0)
   fx=createEffects(scene,world)
   rider=createRider(scene.userData.lamplight,scene.userData.skyUniforms,land.snowAt)
+  lamp=rider.root.getObjectByName('headlamp')
+  scene.add(beamHaze(scene.userData.beam))
   scene.add(rider.root)
-  bindRiderShadow(scene,rider.root)
+  bindPoleBaskets(scene,rider.root)
   rig=cameraRig(camera,world,rider.root,lodges.obstacles)
   run=createRun(world,[...forest.obstacles,...lift.obstacles,...lodges.obstacles])
   p=run.p
@@ -188,6 +183,12 @@ function home(){
 }
 function start(){
   run.reset();resetTrail();p.board=cfg.board
+  if(mode==='pause'||mode==='finish'){
+    weather=nextWeather(weather)
+    showWeather()
+    p.notice=weatherNames[weather]
+    p.noticeT=1.35
+  }
   p.idle=false;p.speed=4
   transition=mode==='menu'&&cfg.cam!==2?0:1
   rig.reset(p)
@@ -233,7 +234,7 @@ function sync(){
   $('board').setAttribute('aria-pressed',cfg.board)
   $('audio').innerHTML=icon(cfg.on?'sound':'mute')
   $('audio').setAttribute('aria-pressed',cfg.on)
-  $('camSelect').selectedIndex=cfg.cam;$('quality').selectedIndex=cfg.q
+  $('camSelect').selectedIndex=cfg.cam
   $('soundToggle').checked=cfg.on;$('assist').checked=cfg.assist
 }
 function cycleCamera(){
@@ -262,7 +263,7 @@ function leavePhoto(){
   studio.close()
   if(rewound){
     fx.resume(displayed,elapsed)
-    if(renderer.shadowMap.enabled)renderer.info.render.frame++
+    renderer.info.render.frame++
   }
   // Do not call show('finish') here. It would re-enter the scoring path.
   setMode(previousMode,previousMode!=='finish')
@@ -288,7 +289,6 @@ click('audio',toggleSound);click('settings',()=>show('settings'))
 click('next',()=>cycle(1));click('prev',()=>cycle(-1));click('start',start)
 click('again',start);click('continue',resume);click('home',home)
 $('camSelect').onchange=e=>{cfg.cam=e.target.selectedIndex;save();stale=true}
-$('quality').onchange=e=>{cfg.q=e.target.selectedIndex;resize();save()}
 $('assist').onchange=e=>{cfg.assist=e.target.checked;save()}
 $('soundToggle').onchange=toggleSound
 function resetInput(keepRun=false){
@@ -380,7 +380,7 @@ window.addEventListener('keydown',e=>{
   }else if(mode==='run'){
     input.down(k)
     if(k==='KeyH')toggleHud()
-    if(k==='KeyC')cycleCamera()
+    if(k==='KeyZ')cycleCamera()
     if(k==='KeyR')recover()
     if(k==='KeyP')show('pause')
   }else if(k==='Enter'||(mode==='pause'&&k==='KeyP'))resume()
@@ -450,12 +450,13 @@ function frame(dt,p=run.p){
   const blend=transition
   placeRider(rider.root,world.height,p,blend)
   p.poleContacts=rider.update(p,dt,elapsed)
+  aimBeam(scene.userData.beam,lamp,world,p)
   if(mode==='run')rider.record(elapsed)
   if(!p.idle)transition=clamp(transition+dt*1.12)
   rig.update(p,cfg.cam,transition,elapsed,dt,innerWidth,innerHeight)
   land.update(p.s,camera)
   sky(camera,p,weather,elapsed,renderer.domElement.height,renderer.domElement.width)
-  forest.update(p.s,p.x,p.y-p.sink,105,!p.idle&&cfg.cam===1)
+  forest.update(p.s,p.x,p.y-p.sink,105,!p.idle&&cfg.cam!==2)
   updateIce?.(p)
   updatePiste?.(p,elapsed)
   if(dt>0)fx.update(p,dt,elapsed)
@@ -486,10 +487,6 @@ function loop(now){
     driving=input.sample(cfg.assist,gamepad,world.freeride)
     pose=motion.advance(dt,driving)
     if(p.recoveries!==recoveries){rig.reset(p);resetTrail()}
-    if(quality.sample&&p.time>1){
-      const scale=quality.sample(ms)
-      if(scale!==renderer.getPixelRatio())renderer.setPixelRatio(scale)
-    }
   }
   frame(dt,pose)
   if(mode==='run'&&p.done)show('finish')
@@ -497,6 +494,7 @@ function loop(now){
 async function init(){
   await loadSkies()
   renderer=new T.WebGLRenderer({canvas:$('view'),antialias:true,powerPreference:'high-performance',alpha:false})
+  renderer.shadowMap.enabled=true
   renderer.shadowMap.type=T.PCFSoftShadowMap
   camera=new T.PerspectiveCamera(48,innerWidth/innerHeight,.16,35000)
   sync();resize();load(0)

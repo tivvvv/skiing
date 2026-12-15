@@ -154,6 +154,7 @@ body:not([data-mode=pause]) .panel-tips span:first-of-type,[data-mode=settings] 
   #panel{width:min(660px,95vw);max-height:95dvh;padding:15px 22px}
   h2{font-size:21px;margin:4px 0 8px}
   #options,#result{display:grid;grid-template-columns:1fr 1fr;column-gap:22px}
+  #options label:first-child{grid-column:1/-1}
   label,.line{min-height:38px;padding:4px 0;font-size:14px}
   #hint{margin:6px 0;grid-column:1/3;font-size:12px;line-height:1.45}
   #hint br{display:none}

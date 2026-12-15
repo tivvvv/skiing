@@ -169,7 +169,7 @@ export const snowFragment=`
     // Cool moonlight and a broader green sky return on the opposite slopes.
     float north=smoothstep(-.32,.51,-N.x+.59*high.g+.37*low.r);
     ambient=(vec3(.017,.032,.095)+north*vec3(.001,.049,.022))*indirect;
-    sun=vec3(.182,.292,.416);
+    sun=vec3(.149,.241,.365);
     direct=shade*mix(.71,1.,vis)*clamp(normalSun*1.62+.063,.0,1.);
   }
   #ifdef VALLEY
@@ -181,6 +181,17 @@ export const snowFragment=`
   #ifdef LAMPLIGHT
     if(weather==3.)result+=vec3(.94,.435,.135)*texture2D(lamplight,vec2(q.x/192.+.5,coverUV.y)).r;
   #endif
+  if(weather==3.){
+    float beam=beamAt(skiP);
+    if(beam>0.){
+      // Let the fine ridges and the walls of a ski cut catch the light
+      // separately. A little scattered light reaches the lee side.
+      vec3 toLamp=normalize(lampOrigin-skiP);
+      float facing=max(0.,dot(N,toLamp));
+      float returnLight=.17+.96*facing/(.31+facing);
+      result+=beam*vec3(.76,.646,.47)*returnLight;
+    }
+  }
   float fine=dot(tiny.rgb,vec3(.12,.076,.166))+.043*rind.a+.042*flake.z;
   float relief=rough*(bank.b*.212+lip.b*.129+lip.a*.061+.025*pack);
   result*=.937+fine+corduroy+relief+.083*smoothstep(-.4,.4,flake.w+rind.a*.4);

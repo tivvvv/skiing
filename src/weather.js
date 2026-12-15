@@ -11,12 +11,15 @@ export function crosswind(t,offset,wind){
 
 // Three overlapping volumes share a single draw. Near flakes are sparse,
 // soft and quick to pass. Fine, slow-moving snow fills the distant air.
-export function flakes(scene){
+export function flakes(scene,sun){
   const rng=random(130),geom=new T.BufferGeometry()
   const count=18400
   const xyz=new Float32Array(count*3),seed=new Float32Array(count*3)
   for(let i=0;i<count;i++){
-    const span=i<2350?12.7:i<10400?31.6:82
+    // Each short prefix contains all three depths. Fair weather can use
+    // just the first part of the buffer without losing the distant layer.
+    const layer=i%8
+    const span=i>=12400?82:layer<2?12.7:layer<7?31.6:82
     const j=i*3
     xyz[j]=rng()*span;xyz[j+1]=rng()*span;xyz[j+2]=rng()*span
     seed[j]=span;seed[j+1]=rng();seed[j+2]=rng()
@@ -26,18 +29,21 @@ export function flakes(scene){
   const motion=new T.Vector3(),last=new T.Vector3(),velocity=new T.Vector3()
   const spin=new T.Vector3(),offset=new T.Vector3(),wind=new T.Vector3()
   const uniforms={t:{value:0},res:{value:860},motion:{value:motion},
+    sun,weather:{value:-1},shelter:{value:0},
     spin:{value:spin},offset:{value:offset},wind:{value:wind}}
   const material=new T.ShaderMaterial({
     transparent:true,depthWrite:false,uniforms,
     vertexShader:`
       attribute vec3 seed;
       varying vec4 shape;
-      varying vec3 light;
-      uniform float t,res;
-      uniform vec3 motion,spin,offset,wind;
+      varying vec4 light;
+      varying vec2 litSide;
+      uniform float t,res,weather,shelter;
+      uniform vec3 motion,spin,offset,wind,sun;
       void main(){
         float span=seed.x,size=seed.y,phase=seed.z*6.283;
-        float fall=.67+.85*size+.31*seed.z;
+        bool storm=weather==2.;
+        float fall=(.67+.85*size+.31*seed.z)*(storm?1.:.65);
         float rate=1.93+seed.z*1.38, flutter=rate*t+phase;
         vec2 wobble=vec2(sin(flutter),cos(flutter));
         vec3 p=position+offset+vec3(.16*wobble.x,.094*wobble.y-fall*t,.1*wobble.y);
@@ -80,26 +86,36 @@ export function flakes(scene){
         float pixels=.5*res*projectionMatrix[1][1]/-view.z;
         float speed=length(drift);
         float blur=1.-smoothstep(1.5,5.2,d);
-        float grain=pixels*(.012+.031*size*size+.00039*span);
-        float width=clamp(grain+blur*2.5,max(1.68,res*.0029),max(4.,res*.014));
-        float shutter=(.44+.88*seed.z)*mix(.0138,.0043,smoothstep(1.4,17.,speed));
-        float trail=min(4.85,speed*pixels*shutter/width);
+        float grain=pixels*(.016+.045*size*size+.00055*span);
+        float width=clamp(grain+blur*res*.009,max(2.,res*.0039),max(5.,res*.026));
+        float shutter=(.46+.75*seed.z)*mix(.011,.0036,smoothstep(1.4,17.,speed));
+        float trail=min(2.8,speed*pixels*shutter/width);
         trail=min(trail,max(0.,min(72.,res*.036)/width-1.));
         gl_PointSize=width*(1.+trail);
         shape=vec4(speed>.001?drift/speed:vec2(0.,1.),trail,blur);
         // Let occasional broad, out-of-focus flakes pass the edges of
         // the lens without masking the rider or the flag ahead.
         float peripheral=smoothstep(.15,.78,length(uv));
-        fade*=smoothstep(.047,.16,d/span)*smoothstep(1.07,2.95,d)*(1.-blur*(.75-.3*peripheral));
+        fade*=smoothstep(.047,.16,d/span)*smoothstep(1.07,2.95,d)*(1.-blur*(.76-.42*peripheral));
         float wide=1.-smoothstep(.94,1.33,projectionMatrix[1][1]);
-        fade*=1.-(.16+.23*wide)*(1.-peripheral);
-        float cloud=.96+.16*c.x+.12*s.y;
-        float energy=(.85+.15*size)*(.96+.13*wobble.y)/(1.+.108*trail);
-        light=vec3(min(1.,fade*cloud*energy),phase,flutter);
+        fade*=1.-(.24+.26*wide)*(1.-peripheral);
+        float cloud=1.+.25*c.x+.15*s.y;
+        float energy=(.86+.22*size)*(.99+.14*wobble.y)/(1.+.081*trail);
+
+        // Project the key light onto the moving flake. A tumbling facet
+        // briefly catches sunlight, brightest when looking into the sun.
+        vec2 key=storm?vec2(-.24,.97):(mat3(viewMatrix)*sun).xy;
+        litSide=vec2(dot(key,shape.xy),dot(key,vec2(-shape.y,shape.x)));
+        float facing=max(0.,dot(rel,sun)/d);
+        float flash=pow(max(0.,cos(flutter+phase+1.8*facing)),8.);
+        float shine=storm?0.:(1.-shelter)*(.12+.88*flash)*(.61+.39*facing);
+        light=vec4(min(1.,fade*cloud*energy*(storm?1.04:.9+.5*shine)),phase,flutter,shine);
       }`,
     fragmentShader:`
       varying vec4 shape;
-      varying vec3 light;
+      varying vec4 light;
+      varying vec2 litSide;
+      uniform float weather;
       void main(){
         vec2 p=(gl_PointCoord*2.-1.)*vec2(1.,-1.);
         vec2 q=vec2(dot(p,shape.xy),dot(p,vec2(-shape.y,shape.x)));
@@ -110,11 +126,19 @@ export function flakes(scene){
         float x=(q.x-head)/(1.-head*sign(q.x-head));
         float y=q.y*(1.+trail)*(1.-head*q.x);
         float rim=sin(q.x*8.+light.y)*cos(5.*y+light.z);
-        float r=length(vec2(x,y))+.13*rim*(1.-shape.w);
-        float alpha=1.-smoothstep(.28*(1.-shape.w),1.,r);
+        float focus=1.-shape.w;
+        float r=length(vec2(x,y))+.12*rim*focus;
+        float alpha=1.-smoothstep(.35*focus,1.,r);
         alpha*=1.-head*(1.-q.x);
-        vec3 ice=mix(vec3(.82,.88,.95),vec3(1.),1.-smoothstep(.44,1.,r));
+        // The sunlit face reads against trees, the cool underside against
+        // snow. Keep both within the silhouette, softening at close focus.
+        float tilt=dot(litSide,vec2(x,y))+.08*rim;
+        float facet=.54-r+.55*tilt+.18*sin(light.z)+.29*light.w;
+        float shade=1.-smoothstep(-.36,.26,facet);
+        vec3 frost=weather==1.?vec3(1.,.86,.65):vec3(1.);
+        vec3 ice=mix(frost,vec3(.18,.3,.48),shade*(.64+.36*focus));
         gl_FragColor=vec4(ice,alpha*light.x);
+        #include <colorspace_fragment>
       }`
   })
   const snow=new T.Points(geom,material)
@@ -123,7 +147,7 @@ export function flakes(scene){
 
   // Camera orientation is available once Three has updated its matrices.
   const rotation=new T.Quaternion(),previous=new T.Quaternion()
-  let rendered=-Infinity
+  let rendered=-Infinity,liveTime=-Infinity
   snow.onBeforeRender=(_renderer,_scene,camera)=>{
     const t=uniforms.t.value,dt=t-rendered
     if(dt===0)return
@@ -139,11 +163,12 @@ export function flakes(scene){
     }else spin.set(0,0,0)
     previous.copy(rotation)
   }
-  return (active,t,res,eye)=>{
-    if(!active){snow.visible=false;return}
-    const dt=t-uniforms.t.value
-    // A camera cut or a restart is not a gust across the lens.
-    let cut=!snow.visible||dt<=0||dt>.15
+  return (weather,t,res,eye,shelter=0,photo=false)=>{
+    // On clear nights the headlamp already lights airborne ice crystals.
+    if(weather===3){snow.visible=false;return}
+    const dt=t-liveTime
+    // Scrubbing and aperture samples must not depend on the previous lens.
+    let cut=photo||!snow.visible||weather!==uniforms.weather.value||dt<=0||dt>.15
     if(!cut){
       velocity.subVectors(eye,last).divideScalar(dt)
       cut=velocity.lengthSq()>65*65
@@ -151,11 +176,18 @@ export function flakes(scene){
     if(cut){
       motion.set(0,0,0);spin.set(0,0,0);rendered=-Infinity
     }else motion.lerp(velocity,1-Math.exp(-dt*18))
-    // Keep foreground grains, thinning the distant volume at phone sizes.
-    geom.setDrawRange(0,Math.min(count,8000+12*res))
+    // As the buffer shrinks, trim the far-only tail before the mixed layers.
+    const storm=weather===2
+    geom.setDrawRange(0,storm?Math.min(count,8000+12*res):weather===0?4400:3000)
     snow.visible=true
+    liveTime=photo?-Infinity:t
     last.copy(eye)
     crosswind(t,offset,wind)
+    if(!storm){
+      offset.multiplyScalar(.64)
+      wind.multiplyScalar(.64)
+    }
+    uniforms.weather.value=weather;uniforms.shelter.value=shelter
     uniforms.t.value=t;uniforms.res.value=res
   }
 }

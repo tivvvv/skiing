@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {MeshBasicMaterial,Scene,Vector3} from 'three'
+import {MeshBasicMaterial,Scene,Vector3,Vector4} from 'three'
 import {lamplight} from '../src/lamplight.js'
 import {markerLights} from '../src/piste.js'
 import {createRider} from '../src/rider.js'
@@ -31,6 +31,23 @@ test('the lights on the inner gate poles rotate with the hinges, including while
   gate.item.angle=0
   update(true)
   assert.ok(at(0).distanceTo(new Vector3(9,4.42,-50))<1e-5)
+})
+
+test('a returning gate light uses the same fixed panel centre as the posts and fabric',()=>{
+  const scene=new Scene()
+  const gate={item:{x:10,s:50,angle:0},x:9,y:2,gate:true}
+  const stake={item:{x:-11,s:21,angle:0},x:-11,y:2}
+  const focus={value:new Vector4(10,3,-51,1)}
+  const update=markerLights(scene,[gate,stake],focus)
+  const [glow]=scene.children
+  assert.equal(glow.material.uniforms.racer,focus)
+  const {hinge,position}=glow.geometry.attributes
+  for(const angle of [0,Math.PI/2,.46,-.23,0]){
+    gate.item.angle=angle
+    update(true)
+    assert.deepEqual(Array.from(hinge.array),[10,-50,0,0])
+    assert.ok(Math.abs(position.getZ(0)+50+2.42*Math.sin(angle))<1e-5)
+  }
 })
 
 test('illumination on clothing turns toward a chalet and clears when leaving the pool',()=>{

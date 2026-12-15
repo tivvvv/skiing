@@ -146,6 +146,13 @@ function followLead(angle,aspect){
   return Math.sign(angle)*(limit-room*room/(4*band))
 }
 
+// Start clearing a rise before contact. The parabola is tangent to
+// the free arm at +room and to the required clearance at -room.
+function above(y,floor,room){
+  const overlap=max(0,room-Math.abs(y-floor))
+  return max(y,floor)+overlap*overlap/(4*room)
+}
+
 export function cameraRig(camera,world,root,houses=[]){
   const helmet=root.getObjectByName('helmet'),mask=visor(root),hands=gloveRig(root)
   const anchor=new T.Vector3(),offset=new T.Vector3()
@@ -156,12 +163,14 @@ export function cameraRig(camera,world,root,houses=[]){
   const bed=world.pisteBed??h
   let yaw,swing,slope,lean,lift,speed,gaze,tracking
   let pitchAim,lastWide,aspect
+  let tuck,lastImpact,shock,age
   const arm={bias:0,pull:0}
   function reset(p){
     yaw=swing=p.yaw*.75
     slope=atan((bed(p.x,p.s+14)-bed(p.x,p.s))/14)
     lean=p.carve;lift=p.air;speed=min(1,p.speed/36)
     gaze=p.yaw;tracking=false
+    tuck=p.tuck;lastImpact=p.impact;age=shock=0
     pitchAim=undefined
   }
   function update(p,mode,transition,time,dt,width,height){
@@ -182,6 +191,19 @@ export function cameraRig(camera,world,root,houses=[]){
     lean=ease(lean,p.carve*(1-clamp(2*p.air)*.84),5,dt)
     lift=ease(lift,p.air,7.6,dt)
     speed=ease(speed,min(1,p.speed/36),3.3,dt)
+    tuck=ease(tuck,p.tuck,3.25,dt)
+    // A landing is the rising edge of contact, not the entire decay
+    // that drives the snow spray. Collisions have their own shake.
+    if(dt>0){
+      if(p.impact>lastImpact&&!p.hit){
+        shock=p.impact
+        age=dt*12
+      }else if(shock){
+        age+=dt*24
+        if(age>24)shock=0
+      }
+      lastImpact=p.impact
+    }
     gaze=ease(gaze,.96*p.yaw+.089*p.turn*clamp(p.speed*.2)+.045*lean,11,dt)
 
     const eye=camera.position
@@ -204,14 +226,22 @@ export function cameraRig(camera,world,root,houses=[]){
       roll=-lean*.072
       camera.fov=89.5+speed*3+(tall?7:0)
     }else{
-      heading=tour*(1-f)+(yaw+lean*.042)*f
+      heading=tour*(1-f)+(yaw+lean*.052)*f
       let boom=tour*(1-f)+swing*f
       heading=boom+followLead(heading-boom,width/height)
       const narrow=smooth((.94-width/height)/.48)
+      // Drop closer to the passing snow in a fast tuck. Keep the arm
+      // length and lens independent so the athlete stays the same size.
+      const rush=wide?0:smooth((speed-.36)/.64)*tuck*(1-.82*narrow)
       const dist=tall?6.7:5.85
-      let back=dist+((wide?11.6:5.65)+speed*(wide?4:1.84)-narrow*(wide?1.15:.58)-dist)*f
+      // Leave room for the outside plume and the fall line beyond the
+      // skier. A phone has a wider vertical lens, so shorten the arm to
+      // keep the hands and board legible through the same turn.
+      const follow=9.15+speed*3.9-narrow*(3.48+speed*2.53)
+      const overlook=14.3+speed*4.4-narrow*3.5
+      let back=dist+((wide?overlook:follow)-dist)*f
       const cut=tracking||pitchAim===undefined||wide!==lastWide||aspect!==width/height
-      let rise=wide?4.6:2.16
+      let rise=wide?5.2+speed*.7:2.35+speed*.69-narrow*.35-.77*rush
       if(!menu&&houses.length){
         if(cut)arm.bias=arm.pull=0
         if(cut||dt>0)clearLodges(houses,p,boom,back,arm,dt,cut)
@@ -221,10 +251,14 @@ export function cameraRig(camera,world,root,houses=[]){
         back-=arm.pull
       }
       const camH=(tall?2.68:2.79)+.046*cos(time*.33)
-      const y=camH+(rise-back*tan(slope)-camH)*f
+      // One compression, peaking 125 ms after touchdown. Do not pitch
+      // the horizon in response to that short vertical displacement.
+      const dip=shock?shock*age**3*Math.exp(-age)*(wide?.052:.114)*f:0
+      const y=camH+(rise-back*tan(slope)-camH)*f-dip
       const liftShare=.66
       eye.set(p.x-sin(boom)*back,p.y+y-p.air+lift*liftShare,-p.s+cos(boom)*back)
-      eye.y=max(eye.y,h(eye.x,-eye.z)+(menu?.7:1.07))
+      const free=eye.y,ground=h(eye.x,-eye.z)
+      eye.y=menu?max(eye.y,ground+.7):above(eye.y,ground+1.07,1.17)
       // Keep the sight line clear of convex shoulders and jump lips,
       // including those between the camera and the skier.
       if(!menu){
@@ -232,25 +266,30 @@ export function cameraRig(camera,world,root,houses=[]){
         for(let i=1;i<6;i++){
           const t=i/6
           const floor=h(p.x+(eye.x-p.x)*t,p.s-(eye.z+p.s)*t)
-          eye.y=max(eye.y,target+(floor+.21-target)/t)
+          eye.y=above(eye.y,target+(floor+.21-target)/t,.6)
         }
       }
       // A narrow screen crops both sides of a gate well before the
       // crossing. Open the lens progressively on phones; keep a gradual
       // change in perspective as the skier picks up speed.
-      const lens=wide?59+speed*6:51+speed*12
+      const lens=wide?58+speed*6:54+speed*9
       camera.fov=(tall?61:48)*(1-f)+(lens+narrow*(wide?14:19-2*speed))*f
       // Ease out the extra landing room without a hard stop at one metre.
       // Match the boom's share of filtered lift so its delayed descent
       // doesn't tip the lens down and back up at touchdown.
-      const foot=(wide?.272:.196)+.032*speed+.046*(1-Math.exp(-1.25*lift))+narrow*.032
-      const aim=atan((p.y-p.sink-eye.y-liftShare*(p.air-lift))/back)+atan((1-2*foot)*tan(camera.fov*Math.PI/360))
+      const foot=(wide?.274:.23)+.036*speed+.046*(1-Math.exp(-1.25*lift))+narrow*.026+.021*rush
+      // On a convex lip let the boots slide lower before rotating the
+      // whole view. Limit this freedom on steep or narrow passages.
+      const room=back*.12
+      const clearance=room*Math.tanh((eye.y-free)/room)
+      const targetHeight=p.y-p.sink-liftShare*(p.air-lift)
+      const aim=atan((targetHeight-eye.y+clearance-dip)/back)+atan((1-2*foot)*tan(camera.fov*Math.PI/360))
       // Leave collision clearance immediate. Only the pitch absorbs the
       // last short bump, and a change of framing starts on its own target.
       pitchAim=cut?aim:ease(pitchAim,aim,10,dt)
       lastWide=wide;aspect=width/height
       pitch=(tall?-.39:-.169)*(1-f)+pitchAim*f
-      roll=-lean*(wide?.024:.043)*f
+      roll=-lean*(wide?.024:.043+.015*rush)*f
     }
     tracking=fp
     eye.y+=p.hit*(fp?.033:.069)*sin(time*43)

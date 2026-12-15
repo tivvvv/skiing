@@ -17,7 +17,7 @@
     <span id="weather"></span>
     <div class="equipment"><button id="skis" aria-pressed="true">双板</button><button id="board" aria-pressed="false">单板</button></div>
   </div>
-  <button class="circle playing" id="camera" aria-label="切换视角" title="切换视角 C" data-svg="view"></button>
+  <button class="circle playing" id="camera" aria-label="切换视角" title="切换视角 Z" data-svg="view"></button>
   <button class="circle playing" id="photo" aria-label="回看与拍照" title="回看与拍照 V" data-svg="camera"></button>
   <button class="circle" id="audio" aria-label="切换声音" title="声音 M" data-svg="sound"></button>
   <button class="circle only-menu" id="settings" aria-label="滑行设置" title="滑行设置" data-svg="settings"></button>
@@ -38,10 +38,12 @@
 <div class="keys only-menu keyboard-tips">
   <span><kbd>A</kbd><kbd>D</kbd>转弯</span>
   <span><kbd>W</kbd>加速</span><span><kbd>S</kbd>刹车</span><span><kbd>空格</kbd>跳跃</span>
+  <span><kbd>Z</kbd>切换视角</span>
 </div>
 <div class="keys only-menu pad-tips">
   <span><kbd>← →</kbd>选道</span>
   <span><kbd>X</kbd>装备</span><span><kbd>A</kbd>出发</span>
+  <span><kbd>Y</kbd>切换视角</span>
 </div>
 <section class="playing" id="hud">
   <div class="toprun">
@@ -57,7 +59,7 @@
   </div>
   <div id="notice"></div>
   <div id="help">
-    <span class="keyboard-tips">A / D 转向 | W 撑杖 / 收身 | Shift 后压 | S 刹车 | 空格 跳跃 | C 视角 | V 回看与拍照 | R 复位 | H 净屏</span>
+    <span class="keyboard-tips">A / D 转向 | W 撑杖 / 收身 | Shift 后压 | S 刹车 | 空格 跳跃 | Z 视角 | V 回看与拍照 | R 复位 | H 净屏</span>
     <span class="pad-tips">左摇杆转向 | RT 加速 | LT 刹车 | LB 后压 | A 跳跃 | Y 视角 | RB 回看与拍照 | X 复位 | B 净屏 | 菜单键暂停</span>
   </div>
   <div id="minimap"><canvas width="320" height="500" id="map"></canvas><div><i data-svg="peak"></i><span id="alt"></span></div></div>
@@ -112,7 +114,6 @@
     <div id="result"></div>
     <div id="options">
       <label>滑行视角<select id="camSelect"><option>跟随</option><option>远景</option><option>第一人称</option></select></label>
-      <label>画面质量<select id="quality"><option>自动</option><option>流畅</option><option>高清</option></select></label>
       <label>转向辅助<input type="checkbox" id="assist" checked></label>
       <label>滑行音效<input type="checkbox" id="soundToggle" checked></label>
       <p id="hint">从同色的两面旗之间穿过, 争取更快到达终点.<br>开启转向辅助后, 松开方向键会逐渐回到雪道中央.</p>

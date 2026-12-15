@@ -76,9 +76,16 @@ export function trailArchive(field,size,ppm){
       vec2 scale=vec2(${scale}.)/vec2(${width}.,${height}.);
       return 2.*(texture(archive,uv+vec3(shift*scale,0.)).r-128./255.);
     }
+    // A narrow hollow sees less of the sky than a flat scraped bed.
+    // Reuse the four slope samples so smooth banks keep their brightness.
+    float cutOcclusion(vec2 positive,vec2 negative,float level){
+      vec2 curvature=positive+negative-2.*level;
+      float hollow=max(0.,curvature.x+curvature.y);
+      return .202*smoothstep(.018,.174,hollow)*(1.-smoothstep(.17,.36,-level));
+    }
     void oldTrack(vec2 q,vec3 L,vec3 skiN,float age,float blend,
                   vec2 dx,vec2 dy,inout vec3 N,
-                  inout float depth,inout float rim,inout float shade){
+                  inout float depth,inout float rim,inout float shade,inout float hollow){
       float reach=(1.-smoothstep(158.,230.,age))*blend;
       // The stencil reaches 34 cm forward. Even an older replay frame
       // can only read rows already complete at its own shutter time.
@@ -119,12 +126,14 @@ export function trailArchive(field,size,ppm){
       }
       if(bank-floorHeight<.002)return;
       vec2 d=vec2(.054+.041*blur,0.);
-      vec2 grad=vec2(trailLevel(uv,d)-trailLevel(uv,-d),
-                     trailLevel(uv,d.yx)-trailLevel(uv,-d.yx));
+      vec2 positive=vec2(trailLevel(uv,d),trailLevel(uv,d.yx));
+      vec2 negative=vec2(trailLevel(uv,-d),trailLevel(uv,-d.yx));
+      vec2 grad=positive-negative;
       float wall=trailLevel(uv,vec2(L.x,-L.z)*.11)-h;
       float rise=.64*max(0.,dot(skiN,L))/max(.34,skiN.y);
       float relief=reach*(1.-.991*blur);
       N=normalize(N+vec3(-grad.x,0.,grad.y)*(relief*1.78/(1.+1.81*length(grad))));
+      hollow+=.73*relief*cutOcclusion(positive,negative,h);
       depth-=reach*floorHeight;
       rim+=reach*bank;
       shade+=relief*smoothstep(.055,.43,wall-rise);

@@ -1,7 +1,7 @@
 // Run npm run build first. Use node tools/playtest.mjs [--quick] [--out .cache/playtest].
 // --quick skips the full descent. --route 01 through 04 chooses a descent.
-// By default each page draws its own sky. --weather 0 through 3 fixes the
-// weather sample in the isolated test pages only.
+// --weather 0 through 3 sets the initial sky on each page load. Restarts
+// still draw a different sky in the game.
 // --powder is a shortcut for --route 04.
 // --file selects another offline build.
 // Playwright is optional. Set PLAYWRIGHT_MODULE to a local Playwright package
@@ -45,14 +45,21 @@ report.chromium=browser.version()
 async function session(label,exercise){
   const touch=label==='touch'
   const viewport=touch?{width:844,height:390}:{width:1440,height:860}
+  const deviceScaleFactor=touch?3:1
   const context=await browser.newContext({
-    offline:true,serviceWorkers:'block',viewport,hasTouch:touch,isMobile:touch,deviceScaleFactor:1
+    offline:true,serviceWorkers:'block',viewport,hasTouch:touch,isMobile:touch,deviceScaleFactor
   })
   const page=await context.newPage()
   if(fixedWeather!==null)await page.addInitScript(index=>{
     const random=crypto.getRandomValues.bind(crypto)
-    crypto.getRandomValues=bytes=>bytes instanceof Uint8Array&&bytes.length===1
-      ? bytes.fill(index*64) : random(bytes)
+    let initial=true
+    crypto.getRandomValues=bytes=>{
+      if(initial&&bytes instanceof Uint8Array&&bytes.length===1){
+        initial=false
+        return bytes.fill(index*64)
+      }
+      return random(bytes)
+    }
   },fixedWeather)
   page.setDefaultTimeout(15000)
   const fail=msg=>report.errors.push(label+' '+msg)
@@ -70,18 +77,34 @@ async function session(label,exercise){
   const item=id=>page.locator('#'+id)
   const text=id=>item(id).textContent()
   const activate=id=>touch?item(id).tap():item(id).click()
-  const mode=name=>page.locator('body[data-mode="'+name+'"]').waitFor({state:'attached'})
   const skies=[]
+  const mode=async(name,change)=>{
+    await page.locator('body[data-mode="'+name+'"]').waitFor({state:'attached'})
+    if(['menu','settings','pause'].includes(name))assert.equal(await item('quality').count(),0)
+    const sky=await text('weather')
+    if(change==='load'||change==='restart'){
+      assert.ok(conditions.includes(sky))
+      if(change==='restart')assert.notEqual(sky,skies.at(-1),'restart kept the previous weather')
+      else if(fixedWeather!==null)assert.equal(sky,conditions[fixedWeather])
+      skies.push(sky)
+    }else assert.equal(sky,skies.at(-1),'unexpected weather change in '+name)
+  }
+  const checkBuffer=async name=>{
+    const {size,expected,error}=await item('view').evaluate(c=>{
+      const gl=c.getContext('webgl2'),ratio=Math.min(devicePixelRatio,2.25)
+      return {size:[gl.drawingBufferWidth,gl.drawingBufferHeight],
+        expected:[Math.floor(innerWidth*ratio),Math.floor(innerHeight*ratio)],error:gl.getError()}
+    })
+    assert.equal(error,0,name+' WebGL error '+error)
+    assert.deepEqual(size,expected,name+' drawing buffer')
+  }
   const ready=async()=>{
     await item('loading').waitFor({state:'hidden',timeout:45000})
-    await mode('menu')
+    await mode('menu','load')
     await item('start').waitFor()
-    const sky=await text('weather')
-    assert.ok(conditions.includes(sky))
-    if(fixedWeather!==null)assert.equal(sky,conditions[fixedWeather])
+    await checkBuffer('menu')
     assert.equal(await item('weather').evaluate(el=>el.tabIndex),-1)
     assert.equal(await item('skySelect').count(),0)
-    skies.push(sky)
   }
   const shot=async name=>{
     // Menu updates change the DOM immediately, while the canvas and CSS
@@ -99,8 +122,7 @@ async function session(label,exercise){
     await page.screenshot({path:resolve(out,path),quality:94})
     report.screenshots.push(path)
     assert.equal(await text('weather'),skies.at(-1))
-    const glError=await item('view').evaluate(c=>c.getContext('webgl2').getError())
-    assert.equal(glError,0,path+' WebGL error '+glError)
+    await checkBuffer(path)
     assert.deepEqual(report.errors,[])
   }
   const waitText=(id,value)=>page.waitForFunction(([id,value])=>
@@ -114,7 +136,7 @@ async function session(label,exercise){
       const gl=c.getContext('webgl2')
       return gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info')?.UNMASKED_RENDERER_WEBGL??gl.RENDERER)
     })
-    report.metrics[label]={viewport,loadMs,renderer,skies}
+    report.metrics[label]={viewport,deviceScaleFactor,loadMs,renderer,skies}
     await exercise({page,item,mode,text,waitText,shot,ready,activate})
     assert.deepEqual(report.errors,[])
   }catch(error){
@@ -155,6 +177,7 @@ async function desktop({page,item,mode,text,waitText,shot,ready,activate}){
   const waitProgress=(percent,timeout=15000)=>page.waitForFunction(p=>
     parseFloat(document.getElementById('bar').style.width)>=p,percent,{timeout})
   assert.equal(await pressed('skis'),'true')
+  await page.locator('.keys.keyboard-tips span').filter({hasText:/^Z切换视角$/}).waitFor()
   await shot('menu')
   // Discover routes by cycling the real menu until the initial route returns.
   const courses=report.courses
@@ -192,33 +215,34 @@ async function desktop({page,item,mode,text,waitText,shot,ready,activate}){
   await shot('sky-'+conditions.indexOf(await text('weather')))
   await activate('settings')
   await mode('settings')
-  await select('quality',2)
   await select('camSelect',1)
   await item('assist').uncheck()
   await item('soundToggle').uncheck()
   await activate('continue')
-  const options=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('alpenglow-options-v1')))
-  assert.ok(!('weather' in await options()))
-  // Emulate an old save only in the controlled-weather test. A default run
-  // always reloads exactly what the game wrote.
-  if(fixedWeather!==null)await page.evaluate(cfg=>{
+  const savedOptions=async()=>{
+    const cfg=await page.evaluate(()=>JSON.parse(localStorage.getItem('alpenglow-options-v1')))
+    assert.ok(!('weather' in cfg)&&!('q' in cfg))
+    return cfg
+  }
+  // A legacy save requested low resolution and stored the sky. With
+  // --weather the old value deliberately conflicts with the next draw.
+  const stored=await savedOptions()
+  const oldSky=(conditions.indexOf(await text('weather'))+1)%conditions.length
+  await page.evaluate(cfg=>{
     localStorage.setItem('alpenglow-options-v1',JSON.stringify(cfg))
-  },{...await options(),weather:(fixedWeather+1)%4})
+  },{...stored,q:1,weather:oldSky})
   await page.reload()
   await ready()
   assert.equal(await pressed('board'),'true')
   assert.equal(await pressed('audio'),'false')
   await activate('settings')
-  assert.equal(await selected('quality'),2)
+  await mode('settings')
   assert.equal(await selected('camSelect'),1)
   assert.equal(await item('assist').isChecked(),false)
   await item('assist').check()
   await select('camSelect',0)
-  await select('quality',1)
-  await page.waitForFunction(()=>document.getElementById('view').width<innerWidth)
-  await shot('performance')
-  await select('quality',0)
-  await page.waitForFunction(()=>document.getElementById('view').width===innerWidth)
+  await savedOptions()
+  await shot('settings')
   await activate('continue')
   await press('m')
   assert.equal(await pressed('audio'),'true')
@@ -237,12 +261,15 @@ async function desktop({page,item,mode,text,waitText,shot,ready,activate}){
   await keyboard.up('w')
   await press('r')
   await waitText('notice','已回到雪道')
+  await mode('run')
   await press('Space')
   await waitText('snow','腾空')
   await shot('jump')
+  await press('c')
+  assert.equal(await selected('camSelect'),0,'C should leave the camera unchanged')
   for(const [index,name] of [[1,'wide'],[2,'first-person'],[0,'follow-again']]){
     if(index===2)await activate('camera')
-    else await press('c')
+    else await press('z')
     assert.equal(await selected('camSelect'),index)
     await shot(name)
   }
@@ -322,15 +349,22 @@ async function desktop({page,item,mode,text,waitText,shot,ready,activate}){
   await page.waitForFunction(time=>document.getElementById('time').textContent!==time,paused)
   const distance=await progress()
   await activate('pause')
+  await mode('pause')
   await activate('again')
-  await mode('run')
+  await mode('run','restart')
   await page.waitForFunction(before=>parseFloat(document.getElementById('bar').style.width)<before,distance)
+  await shot('again')
   await press('Escape')
   await activate('home')
   await mode('menu')
-  assert.ok(!('weather' in await options()))
+  await savedOptions()
 
   if(args.quick)return
+  // Restore the requested preview for the full descent after the restart.
+  if(fixedWeather!==null){
+    await page.reload()
+    await ready()
+  }
   const target=['云海之脊','松影谷','冰瀑之巅','霜河雪谷'][route-1]
   assert.ok(courses.includes(target))
   for(let i=0;i<courses.indexOf(target);i++)await activate('next')
@@ -354,11 +388,11 @@ async function desktop({page,item,mode,text,waitText,shot,ready,activate}){
   }
   await keyboard.down('w')
   await waitProgress(1,60000)
-  await press('c')
-  await press('c')
+  await press('z')
+  await press('z')
   assert.equal(await selected('camSelect'),2)
   await shot('helmet-skis')
-  await press('c')
+  await press('z')
   assert.equal(await selected('camSelect'),0)
   if(powder){
     await waitProgress(2,60000)
@@ -420,6 +454,11 @@ async function desktop({page,item,mode,text,waitText,shot,ready,activate}){
   await mode('finish')
   assert.equal(await item('result').innerText(),result)
   assert.equal(await text('time'),finalTime)
+  await activate('continue')
+  await mode('run','restart')
+  await shot('finish-again')
+  await activate('pause')
+  await mode('pause')
   await activate('home')
   await mode('menu')
   assert.ok((await text('best')).includes(best))
@@ -527,7 +566,7 @@ async function controller({page,item,mode,text,shot,waitText}){
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
   },[keys,x])
   const tap=async key=>{await hold([key]);await hold()}
-  await page.locator('body.gamepad .keys.pad-tips').waitFor()
+  await page.locator('body.gamepad .keys.pad-tips span').filter({hasText:/^Y切换视角$/}).waitFor()
   await hold([],-.75)
   await waitText('name','霜河雪谷')
   await hold()
@@ -579,6 +618,11 @@ async function controller({page,item,mode,text,shot,waitText}){
   await shot('pause')
   await tap(0)
   await mode('run')
+  await tap(9)
+  await mode('pause')
+  await tap(2)
+  await mode('run','restart')
+  await shot('again')
   await hold([6])
   await waitText('snow','制动')
   await page.evaluate(()=>{navigator.getGamepads()[0].connected=false})
@@ -588,6 +632,7 @@ async function controller({page,item,mode,text,shot,waitText}){
   await mode('run')
   await page.keyboard.press('r')
   await waitText('notice','已回到雪道')
+  await mode('run')
 }
 
 try{

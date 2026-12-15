@@ -110,3 +110,31 @@ test('the helmet lens and replay preserve both world-space tip positions',()=>{
     poles.forEach((pole,k)=>assert.ok(tip(pole).distanceTo(before[k])<1e-8))
   }
 })
+
+test('the flight flag can lead the visible lift without snapping the tips off a rounded lip',()=>{
+  const h=(x,s)=>-.47*s+.11*(Math.cos(3*x)-1)
+  const {root,update}=createRider(null,null,h)
+  const poles=['left','right'].map(side=>root.getObjectByName('pole-'+side))
+  const p={x:0,s:0,time:0,speed:24,tuck:1,boardYaw:0,sink:0,load:1,jump:0,flight:0}
+  function sample(air){
+    p.air=p.y=air
+    p.time+=1/120
+    placeRider(root,h,p)
+    const marks=update(p,1/120,p.time)
+    if(p.flight)assert.equal(marks,null)
+    return poles.map(pole=>{
+      const end=tip(pole)
+      assert.ok(Math.abs(end.distanceTo(pole.getWorldPosition(new Vector3()))-1.149)<1e-8)
+      return end.y-h(end.x,-end.z)
+    })
+  }
+  for(let i=0;i<60;i++)sample(0)
+  const before=sample(0)
+  p.flight=1/120
+  sample(0).forEach((height,i)=>assert.ok(Math.abs(height-before[i])<.002))
+  p.load=0
+  for(const air of [.004,.02,.09,.18,.29,.43]){
+    p.flight+=1/120
+    sample(air).forEach(height=>assert.ok(height>air-.04))
+  }
+})

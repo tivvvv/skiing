@@ -1,5 +1,6 @@
 import { smooth } from './world.js'
 import { lodgeSites } from './lodges.js'
+import {lightSurface} from './headlamp.js'
 import * as THREE from 'three'
 
 // The same botanical silhouette is used at two scales. Nearby trees have a
@@ -270,8 +271,8 @@ function boughShade(shader){
     }`)
 }
 
-// Render the actual branches from four sides. All distant trees reuse this
-// atlas, redrawn only on a change of light (day, dusk or overcast).
+// Distant trees share four views of each model. Rebuild the atlas only
+// when the weather changes the intensity of the main light.
 function cardAtlas(scene,models,material,focus) {
   const target=new THREE.WebGLRenderTarget(1024,512*models.length,{
     generateMipmaps:true,minFilter:THREE.LinearMipmapLinearFilter
@@ -298,8 +299,8 @@ function cardAtlas(scene,models,material,focus) {
   let intensity
   scene.onBeforeRender=function(renderer,root,view,output){
     previous.call(this,renderer,root,view,output)
-    // On Icefall the skier passes in and out of a mountain shadow. Bake
-    // with open sky; each distant tree gets its local shade in the pool.
+    // Bake under open sky so the skier crossing a mountain shadow does
+    // not dim the entire forest. Each tree gets its own local shade.
     const daylight=scene.userData.sunlight??light.intensity
     if(intensity===daylight)return
     intensity=sun.intensity=daylight
@@ -339,7 +340,7 @@ function cardAtlas(scene,models,material,focus) {
 // Use multisample coverage to soften both needles and the change to a
 // billboard. Retain complementary screen-door masks on single-sample GPUs.
 const lodStart=24, lodScale=16, lodSpan=12
-function transition(material,card,focus) {
+function transition(material,card,focus,beam) {
   material.alphaToCoverage=true
   material.onBeforeCompile=(shader,renderer)=>{
     const msaa=renderer.getContextAttributes().antialias
@@ -360,7 +361,7 @@ function transition(material,card,focus) {
         #include <project_vertex>
         screenTree=1.;
         if(forestCenter.w>.5&&range<22.){
-          // In the long follow view fade the whole foreground spruce.
+          // Both chase cameras can pass behind a foreground spruce.
           // Keeping the trunk and its branches together avoids a circular
           // hole in the nearest crown. Leave the snow shadow untouched.
           vec2 arm=forestCenter.xz-cameraPosition.xz;
@@ -405,7 +406,10 @@ function transition(material,card,focus) {
     // Keep thin sunlit boughs distinct as the card starts mipmapping.
     if(card)shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',
       'diffuseColor*=texture2D(map,vMapUv,-.43);')
-    else boughShade(shader)
+    else{
+      boughShade(shader)
+      lightSurface(shader,beam)
+    }
   }
 }
 
@@ -522,7 +526,7 @@ export function createForest(scene,world) {
     shadowSide:THREE.DoubleSide
   })
   const focus={value:new THREE.Vector4()}
-  transition(mat,false,focus)
+  transition(mat,false,focus,scene.userData.beam)
   const near=[],far=[]
   const group=new THREE.Group()
   group.name='Spruce glades'
@@ -563,8 +567,8 @@ export function createForest(scene,world) {
   }
   const all=[...near,...far]
   let lastZ=-Infinity,lastX=-Infinity,first=0,lastBehind
-  function update(s,x=world.center(s),y=world.height(x,s),behind=105,wide=false) {
-    focus.value.set(x,y+.87,-s,wide?1:0)
+  function update(s,x=world.center(s),y=world.height(x,s),behind=105,chase=false) {
+    focus.value.set(x,y+.87,-s,chase?1:0)
     if(Math.abs(s-lastZ)<3 && Math.abs(x-lastX)<3 && weather===scene.userData.weather && behind===lastBehind)return
     weather=scene.userData.weather
     lastZ=s; lastX=x; lastBehind=behind

@@ -35,7 +35,8 @@ export function poleRig(root,snowAt){
   // tip, keeping the pole rigid and leaving room for the ski in a wedge.
   function aim(limb,shoulder,wrist,{clearance,spread,width,pressure,push}){
     const {s}=limb,state=s<0?left:right,p=pose
-    const depth=p.sink||0
+    const depth=p.sink||0,air=p.air||0
+    const near=1-smoothstep(air,0,.32)
     const penetration=.027+.02*pressure+.014*(p.powder||0)
     const gap=clearance-penetration
     const guard=Math.max(0,(width-s*wrist.x)/Math.max(.32,wrist.y-.237))
@@ -48,8 +49,12 @@ export function poleRig(root,snowAt){
       tip.copy(wrist).addScaledVector(direction,poleLength)
       distance=tip.y-depth
       tip.applyQuaternion(root.quaternion).add(root.position)
-      if(!grounded||!snowAt)break
-      distance=tip.y-snowAt(tip.x,-tip.z,p)
+      if(!near||!snowAt)break
+      // The flight flag can switch one tick before the displayed skis
+      // leave the snow. Lift both tips with the skis while fading out
+      // the correction for the slope immediately under the baskets.
+      const measured=tip.y-snowAt(tip.x,-tip.z,p)
+      distance=grounded?measured:distance*(1-near)+(measured-air)*near
       if(Math.abs(distance-gap)<.0008)break
       // A change in drop moves the tip approximately along the snow
       // normal. Sample again because the tip also moves up the slope.

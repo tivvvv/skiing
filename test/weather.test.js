@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {PerspectiveCamera,Scene,Vector3} from 'three'
 import {flakes} from '../src/weather.js'
-import {sessionSettings} from '../src/session.js'
+import {sessionSettings,nextWeather} from '../src/session.js'
 
-test('each page draws one weather sample and all four skies are equally likely',t=>{
+test('each page draws a preview and all four skies are equally likely',t=>{
   let draws=0
   t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(draws++))
   const counts=[0,0,0,0]
@@ -16,22 +16,42 @@ test('each page draws one weather sample and all four skies are equally likely',
   assert.deepEqual(counts,[64,64,64,64])
 })
 
-test('saved preferences keep controls and equipment but never restore or save weather',t=>{
+test('restarting draws evenly from the other three skies without repeating the last run',t=>{
+  let byte=0
+  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(byte++))
+  for(let current=0;current<4;current++){
+    const counts=[0,0,0,0]
+    byte=0
+    for(let i=0;i<255;i++)counts[nextWeather(current)]++
+    const expected=[85,85,85,85]
+    expected[current]=0
+    assert.deepEqual(counts,expected)
+    // A draw of 255 is discarded, followed by a draw of 0.
+    assert.equal(nextWeather(current),(current+1)%4)
+    assert.equal(byte,257)
+  }
+})
+
+test('saved preferences keep controls and equipment and discard old weather and quality settings',t=>{
   t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(255))
-  const cfg={board:true,on:false,assist:false,cam:2,q:1}
-  const old=Object.freeze({...cfg,weather:0})
-  assert.deepEqual(sessionSettings(old),{weather:3,cfg})
-  assert.deepEqual(sessionSettings().cfg,{board:false,on:true,assist:true,cam:0,q:0})
+  const cfg={board:true,on:false,assist:false,cam:2}
+  for(const q of [0,1,2]){
+    const old=Object.freeze({...cfg,weather:0,q})
+    assert.deepEqual(sessionSettings(old),{weather:3,cfg})
+  }
+  assert.deepEqual(sessionSettings().cfg,{board:false,on:true,assist:true,cam:0})
 })
 
 function fixture(){
-  const scene=new Scene(),camera=new PerspectiveCamera(),update=flakes(scene)
+  const scene=new Scene(),camera=new PerspectiveCamera()
+  const sun={value:new Vector3(-1,1,-1).normalize()}
+  const update=flakes(scene,sun)
   const [snow]=scene.children
-  const frame=(t,x,angle=0,res=860)=>{
+  const frame=(t,x,angle=0,res=860,weather=2,photo=false)=>{
     camera.position.set(x,3,-2*x)
     camera.rotation.y=angle
     camera.updateMatrixWorld()
-    update(true,t,res,camera.position)
+    update(weather,t,res,camera.position,0,photo)
     snow.onBeforeRender(null,scene,camera)
   }
   return {camera,scene,update,snow,frame,...snow.material.uniforms}
@@ -52,19 +72,61 @@ test('snow stays in one draw with stable seeds and fewer distant grains on small
   const spans=new Set()
   for(let i=0;i<small;i++)spans.add(seed.getX(i))
   assert.equal(spans.size,3)
-  update(false,1)
+  update(3,1)
   assert.equal(snow.visible,false)
+})
+
+test('fair weather keeps three layers of sunlit snow and leaves the night sky clear',()=>{
+  const {frame,snow,weather,motion,spin}=fixture()
+  const {seed}=snow.geometry.attributes
+  const counts=[]
+  for(const mode of [0,1,2,3,0]){
+    frame(.02*counts.length,counts.length*.2,.01*counts.length,860,mode)
+    assert.equal(snow.visible,mode!==3)
+    if(snow.visible){
+      assert.equal(weather.value,mode)
+      assert.equal(motion.value.lengthSq()+spin.value.lengthSq(),0)
+      const spans=new Set()
+      for(let i=0;i<snow.geometry.drawRange.count;i++)spans.add(seed.getX(i))
+      assert.equal(spans.size,3)
+    }
+    counts.push(snow.geometry.drawRange.count)
+  }
+  assert.ok(counts[2]>counts[0]&&counts[0]>counts[1]&&counts[1]>0)
+  assert.equal(counts[0],counts[4])
+})
+
+test('replay seeks and aperture samples only blur snow by its own motion',()=>{
+  const {frame,motion,spin,offset,wind}=fixture()
+  for(const mode of [0,1,2]){
+    frame(0,0,0,860,mode)
+    frame(.02,.5,.025,860,mode)
+    assert.ok(motion.value.length()>0&&spin.value.length()>0)
+    const draw=t=>frame(t,.6,.03,860,mode,true)
+    draw(.04)
+    const at=offset.value.clone(),gust=wind.value.clone()
+    for(const t of [.04,.06,.04,.04]){
+      draw(t)
+      assert.equal(motion.value.lengthSq()+spin.value.lengthSq(),0)
+      if(t===.04){
+        assert.deepEqual(offset.value,at)
+        assert.deepEqual(wind.value,gust)
+      }
+    }
+    frame(.07,.8,.04,860,mode)
+    assert.equal(motion.value.lengthSq()+spin.value.lengthSq(),0)
+  }
 })
 
 test('the gust velocity matches the integrated displacement used by the flakes',()=>{
   const {frame,offset,wind}=fixture()
   const dt=1e-4
-  for(const t of [1.21,5,9.42,23,119.287]){
-    frame(t-dt,0)
+  for(const mode of [0,1,2])for(const t of [1.21,5,9.42,23,119.287]){
+    frame(t-dt,0,0,860,mode)
     const before=offset.value.clone()
-    frame(t,0)
+    frame(t,0,0,860,mode)
     const flow=wind.value.clone()
-    frame(t+dt,0)
+    frame(t+dt,0,0,860,mode)
     const derivative=offset.value.clone().sub(before).divideScalar(2*dt)
     assert.ok(derivative.distanceTo(flow)<1e-6)
   }
@@ -73,7 +135,7 @@ test('the gust velocity matches the integrated displacement used by the flakes',
 test('turn and downhill blur are frame-rate independent and reset after camera cuts',()=>{
   const {frame,update,motion,spin}=fixture()
   for(const hz of [20,30,60,90,120,144]){
-    update(false,0)
+    update(3,0)
     for(let i=0;i<=hz;i++)frame(i/hz,12*i/hz,.8*i/hz)
     assert.ok(motion.value.distanceTo(new Vector3(12,0,-24))<1e-5)
     assert.ok(spin.value.distanceTo(new Vector3(0,.8,0))<1e-4)

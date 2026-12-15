@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {DirectionalLight,Group,Vector3} from 'three'
-import {spray} from '../src/powder.js'
+import {crystals,spray} from '../src/powder.js'
+import {createBeam} from '../src/headlamp.js'
 
 function setup(height=()=>0){
   const group=new Group(),scene=new Group(),sun=new DirectionalLight()
@@ -29,6 +30,43 @@ test('spray follows distance, snow depth and edge pressure across frame rates',(
   const cut=count(60,turn)
   assert.ok(cut>glide)
   for(const hz of [30,120])assert.ok(Math.abs(count(hz,turn)-cut)<=2)
+})
+
+test('the outer crest changes sides with the edge and settles on a straight glide',()=>{
+  const {plume,pose,geo,mesh}=setup()
+  const {params,flow}=geo.attributes
+  const dt=1/60
+  let t=0
+  for(const turn of [1,-1,0]){
+    const start=geo.instanceCount
+    const p={...pose,carve:turn,load:1.2,snowDepth:0,sink:0}
+    for(let i=0;i<24;i++){
+      t+=dt
+      plume.update({...p,s:p.speed*t},dt,t)
+    }
+    let mist=0,crest=0
+    for(let i=start;i<geo.instanceCount;i++){
+      const tile=params.getW(i)
+      if(tile<0||tile>=12)continue
+      if(tile>=8){
+        assert.ok(flow.getW(i)>=.83&&flow.getW(i)<1.15)
+        mist++
+      }else assert.ok(flow.getW(i)<.66)
+      const curl=tile-Math.floor(tile)
+      if(curl>0){
+        assert.equal(Math.sign(flow.getX(i)),-turn)
+        assert.ok(curl<=.801)
+        crest++
+      }
+    }
+    assert.ok(mist>0)
+    assert.equal(crest>0,turn!==0)
+  }
+  assert.ok(geo.instanceCount<2048)
+  const frame=capture(mesh)
+  plume.seek(pose,.4)
+  plume.resume()
+  assert.deepEqual(capture(mesh),frame)
 })
 
 test('a double plant sheds a small burst at each tip, even before the skis start moving',()=>{
@@ -169,12 +207,88 @@ test('a landing throws a single burst on both sides, then the wake expires in ai
   assert.equal(geo.instanceCount,0)
 })
 
+test('landing on a firm piste carries the fan forward, a collision does not',()=>{
+  const {plume,pose,geo}=setup()
+  const {flow,params}=geo.attributes
+  const speed=35,dt=1/60
+  for(const hit of [0,1]){
+    plume.reset()
+    const p={...pose,sink:0,snowDepth:0,speed,impact:.95,load:2,hit}
+    plume.update(p,dt,dt,p.impact)
+    let wings=0
+    for(let i=0;i<geo.instanceCount;i++){
+      if(params.getW(i)>=16)continue
+      const forward=-flow.getZ(i)/speed
+      if(hit)assert.ok(forward<.38)
+      else{
+        assert.ok(forward>.17&&forward<.66)
+        assert.ok(flow.getY(i)>2)
+        wings|=flow.getX(i)>0?1:2
+      }
+    }
+    if(!hit)assert.equal(wings,3)
+  }
+})
+
+test('crystal exposure follows replay speed without carrying a previous frame forward',()=>{
+  const group=new Group()
+  const dust=crystals(group,{})
+  const {rush}=group.children[0].material.uniforms
+  function at(speed){
+    dust({speed,yaw:.3},speed/10,speed)
+    return rush.value
+  }
+  assert.equal(at(10),0)
+  const cruising=at(26)
+  assert.ok(cruising>0&&cruising<1)
+  assert.equal(at(43),1)
+  assert.equal(at(26),cruising)
+  assert.equal(at(0),0)
+})
+
+test('powder transmits warm sunlight at dusk and loses it in shadow or under cloud',()=>{
+  const {plume,pose,mesh,scene}=setup()
+  const scatter=mesh.material.uniforms.scatter.value
+  plume.update({...pose,weather:1},1/30,1)
+  const dusk=scatter.clone()
+  assert.equal(dusk.w,1)
+  scene.userData.shelter=.75
+  plume.seek({...pose,weather:0},.95)
+  assert.ok(scatter.y>dusk.y&&scatter.z>dusk.z)
+  assert.equal(scatter.w,.25)
+  scene.userData.shelter=1
+  plume.seek({...pose,weather:1},.95)
+  assert.equal(scatter.w,0)
+  scene.userData.shelter=0
+  for(const weather of [2,3]){
+    plume.seek({...pose,weather},.95)
+    assert.equal(scatter.w,0)
+  }
+  plume.resume()
+  assert.deepEqual(scatter,dusk)
+})
+
+test('airborne crystals and spray share the athlete lamp without extra particle pools',()=>{
+  const scene=new Group(),group=new Group(),world={freeride:true,height:()=>0}
+  scene.add(group)
+  const beam=scene.userData.beam=createBeam()
+  spray(group,world)
+  crystals(group,world)
+  assert.equal(group.children.length,2)
+  assert.equal(group.children[1].geometry.getAttribute('position').count,588+540)
+  for(const mesh of group.children){
+    const {uniforms}=mesh.material
+    assert.equal(uniforms.lampOrigin,beam.lampOrigin)
+    assert.equal(uniforms.lampAxis,beam.lampAxis)
+  }
+})
+
 const fields=['origin','flow','params','slopes']
 function capture(mesh){
   const {geometry:geo,material:{uniforms:u}}=mesh
   return {
     visible:mesh.visible,count:geo.instanceCount,time:u.now.value,night:u.lights.value,
-    lighting:['skier','sun','light','shade','drift'].map(name=>u[name].value.toArray()),
+    lighting:['skier','sun','light','shade','scatter','drift'].map(name=>u[name].value.toArray()),
     data:fields.map(name=>geo.getAttribute(name).array.slice())
   }
 }

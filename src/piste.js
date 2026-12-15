@@ -2,6 +2,7 @@ import * as T from 'three'
 import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js'
 import {smooth} from './world.js'
 import {nightLight} from './lamplight.js'
+import {lightSurface} from './headlamp.js'
 
 export const gateWidth=1.98
 const gateHeight=2.74,clothHeight=1.07,clothTop=gateHeight-.19
@@ -53,19 +54,47 @@ function fabric(style,color){
   return mat
 }
 
+// A struck panel can spring back up between the skier and the chase
+// camera. Use the fixed hinge line so the cloth, both rods and the light
+// clear together, even when the top of a rod swings downhill.
+const panelGLSL=`
+  uniform vec4 racer;
+  float panelOpacity(vec2 hinge){
+    float passed=hinge.y-racer.z;
+    vec2 arm=cameraPosition.xz-racer.xz;
+    if(racer.w<.5||passed<=0.||arm.y<2.)return 1.;
+    vec2 delta=hinge-racer.xz;
+    float side=abs(dot(delta,vec2(arm.y,-arm.x)))/length(arm);
+    float overlap=1.-smoothstep(1.6,3.6,side);
+    return 1.-overlap*smoothstep(.85,min(6.65,.58*arm.y),passed);
+  }
+`
+
 // Open a small sightline to the skier as an object passes the chase camera.
 // This affects only the colour pass. The bent rods still cast their shadows.
-function sightline(material,focus,night){
+function sightline(material,focus,night,beam){
   material.transparent=true
   material.depthWrite=!material.map
   material.onBeforeCompile=shader=>{
     shader.uniforms.racer=focus
+    lightSurface(shader,beam)
     shader.uniforms.night=night
-    shader.fragmentShader='uniform vec3 racer;uniform float night;\n'+shader.fragmentShader
+    const panel='varying float panelAlpha;\n'
+    shader.vertexShader=panelGLSL+panel+shader.vertexShader
+      .replace('#include <begin_vertex>',`
+        #include <begin_vertex>
+        #ifdef USE_INSTANCING
+          // Individual boundary stakes have no panel.
+          panelAlpha=1.;
+        #else
+          panelAlpha=panelOpacity(modelMatrix[3].xz);
+        #endif`)
+    shader.fragmentShader=panel+'uniform vec4 racer;uniform float night;\n'+shader.fragmentShader
       .replace('#include <clipping_planes_fragment>',`
         #include <clipping_planes_fragment>
-        vec3 target=-(viewMatrix*vec4(racer,1.)).xyz;
+        vec3 target=-(viewMatrix*vec4(racer.xyz,1.)).xyz;
         float visibility=target.z>1.?smoothstep(2.,4.1,vViewPosition.z):smoothstep(.55,1.85,vViewPosition.z);
+        visibility*=panelAlpha;
         if(target.z>1.&&vViewPosition.z<target.z+.65){
           float scale=vViewPosition.z/target.z;
           vec2 offset=vViewPosition.xy/max(.05,scale)-target.xy;
@@ -103,17 +132,20 @@ function sightline(material,focus,night){
 // Tiny diffusers on the inner gate poles and trail markers. Keep their
 // haloes depth tested against the hillside, trees and athlete. The core
 // remains legible down to one pixel on a distant bend.
-export function markerLights(scene,markers){
+export function markerLights(scene,markers,focus={value:new T.Vector4(0,0,0,0)}){
   const positions=new T.BufferAttribute(new Float32Array(markers.length*3),3).setUsage(T.DynamicDrawUsage)
   const colors=new T.BufferAttribute(new Float32Array(markers.length*3),3)
+  const hinges=new T.BufferAttribute(new Float32Array(markers.length*2),2)
   const geometry=new T.BufferGeometry()
   geometry.setAttribute('position',positions)
   geometry.setAttribute('tint',colors)
+  geometry.setAttribute('hinge',hinges)
   const surface={value:new T.Vector2()}
   const glow=new T.Points(geometry,new T.ShaderMaterial({
-    uniforms:{surface},transparent:true,blending:T.AdditiveBlending,depthWrite:false,
-    vertexShader:`
+    uniforms:{surface,racer:focus},transparent:true,blending:T.AdditiveBlending,depthWrite:false,
+    vertexShader:panelGLSL+`
       uniform vec2 surface;
+      attribute vec2 hinge;
       attribute vec3 tint;
       varying vec3 lamp;
       void main(){
@@ -122,6 +154,7 @@ export function markerLights(scene,markers){
         float scale=surface.y*projectionMatrix[1][1]*.5/max(1.,d);
         gl_PointSize=clamp(scale,17.,96.);
         lamp=tint*smoothstep(2.,5.,d)*(1.-smoothstep(68.,222.,d));
+        if(hinge.y<0.)lamp*=panelOpacity(hinge);
         // Shift the diffuser to the visible side of its own cylinder.
         v.xyz-=normalize(v.xyz)*.064;
         gl_Position=projectionMatrix*v;
@@ -139,7 +172,8 @@ export function markerLights(scene,markers){
   glow.frustumCulled=false
   glow.renderOrder=1
   scene.add(glow)
-  markers.forEach(({gate,red},i)=>{
+  markers.forEach(({gate,red,item,x},i)=>{
+    if(gate)hinges.setXY(i,item.x??x,-item.s)
     const k=gate?1.:.67
     colors.setXYZ(i,red?k:k*.14,red?.38*k:.67*k,red?.105*k:k)
   })
@@ -246,9 +280,9 @@ export function piste(scene,w){
   const solid=new T.MeshLambertMaterial({vertexColors:true})
   const trail=fabric('trail','#ff491b'),end=fabric('end','#152e49')
   const red=fabric('gate','#ff2517'),blue=fabric('gate','#005ee4')
-  const focus={value:new T.Vector3()}
+  const focus={value:new T.Vector4(0,0,0,0)}
   const night=nightLight(scene)
-  for(const mat of [solid,trail,end,red,blue])sightline(mat,focus,night)
+  for(const mat of [solid,trail,end,red,blue])sightline(mat,focus,night,scene.userData.beam)
 
   const items=[],markers=[]
   function place(x,s,width,model){
@@ -326,10 +360,10 @@ export function piste(scene,w){
     item.limit=1.47+Math.atan((w.height(x,s)-w.height(x,s+2))/2)
   }
 
-  const light=markerLights(scene,markers)
+  const light=markerLights(scene,markers,focus)
   let oldS=0,oldX=0,oldAir=0
   return (p,t,behind=32,replay=false)=>{
-    focus.value.set(p.x,p.y+.84-p.sink,-p.s)
+    focus.value.set(p.x,p.y+.84-p.sink,-p.s,replay||p.idle?0:1)
     for(const item of items){
       const ds=item.s-p.s
       if(item.group)item.group.visible=ds>=-behind&&ds<445

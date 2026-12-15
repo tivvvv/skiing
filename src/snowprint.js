@@ -1,7 +1,6 @@
 import * as THREE from 'three'
 import {smooth} from './world.js'
 import {trailArchive} from './trail.js'
-import {riderShadow} from './ridershadow.js'
 import {basketOffset} from './poles.js'
 import {compressionDepth} from './slopegeometry.js'
 
@@ -72,7 +71,6 @@ function imprintField(scene){
   function dispose(){
     fields.delete(scene)
     field.archive.dispose()
-    field.shadow?.dispose()
     map.dispose()
     source.dispose()
   }
@@ -86,17 +84,13 @@ function imprintField(scene){
 }
 
 // The articulated rig is created after the terrain and its shared field.
-export function bindRiderShadow(scene,root){
+export function bindPoleBaskets(scene,root){
   const field=imprintField(scene)
   const poles=['left','right'].map(side=>root.getObjectByName('pole-'+side))
   // Read the rendered pose, including intermediate slow-motion frames.
   field.basketPositions=()=>{
     for(let i=0;i<2;i++)field.baskets[i].set(0,-basketOffset,0).applyMatrix4(poles[i].matrixWorld)
   }
-  const sun=scene.children.find(light=>light.isDirectionalLight)
-  field.shadow?.dispose()
-  field.shadow=null
-  field.caster=sun ? ()=>riderShadow(root,sun) : null
 }
 
 // The large, soft depression goes into the mesh itself. It rebounds behind
@@ -113,7 +107,7 @@ const compression=`
 `
 
 const color=`
-  result*=vec3(1.)-contact*vec3(1.,.89,.71);
+  result*=vec3(1.)-(contact+(1.-rough)*hollow)*vec3(1.,.89,.71);
   // Flatten the corduroy where the edge has scraped through it.
   result*=1.-corduroy*smoothstep(.015,.13,printDepth);
   // Even a shallow cut exposes compacted, blue ice on a groomed piste.
@@ -129,17 +123,12 @@ export function bindImprint(material,scene,detail=true){
   const field=imprintField(scene)
   const render=material.onBeforeRender,compile=material.onBeforeCompile
   const key=material.customProgramCacheKey()
-  function fallback(renderer){
-    if(renderer?.shadowMap?.enabled!==false||!field.caster)return
-    return field.shadow??=field.caster()
-  }
   material.customProgramCacheKey=()=>key+(detail?'-snowprint':'-archive')
   material.onBeforeRender=function(renderer){
     render.apply(this,arguments)
     if(!detail)return
     field.flush(renderer)
     field.basketPositions?.()
-    fallback(renderer)?.update(renderer.info.render.frame)
   }
   material.onBeforeCompile=function(shader,renderer){
     compile.call(this,shader,renderer)
@@ -148,13 +137,12 @@ export function bindImprint(material,scene,detail=true){
     shader.fragmentShader=archive.glsl+shader.fragmentShader.replace('// IMPRINT_COLOR',color)
     if(!detail){
       shader.fragmentShader='uniform vec4 rider;\n'+shader.fragmentShader.replace('// IMPRINT_NORMAL',`
-        float printDepth=0.,printRim=0.,printShade=0.,contact=0.;
+        float printDepth=0.,printRim=0.,printShade=0.,hollow=0.,contact=0.;
         oldTrack(vec2(skiP.x,-skiP.z),L,skiN,skiP.z-rider.y,1.,
-                 dFdx(q)*vec2(1.,-1.),dFdy(q)*vec2(1.,-1.),N,printDepth,printRim,printShade);
+                 dFdx(q)*vec2(1.,-1.),dFdy(q)*vec2(1.,-1.),N,printDepth,printRim,printShade,hollow);
       `)
       return
     }
-    fallback(renderer)?.bind(shader)
     shader.uniforms.printMap={value:field.map}
     shader.uniforms.printCenter={value:field.center}
     shader.uniforms.stance={value:field.stance}
@@ -229,7 +217,7 @@ export function bindImprint(material,scene,detail=true){
       // field is more stable than a parallax ray tracing a single groove.
       printFade*=1.-smoothstep(.023,.073,facetWidth)*smoothstep(2.05,4.,age);
       vec2 px=dFdx(printP),py=dFdy(printP);
-      float printDepth=0.,printRim=0.,printShade=0.;
+      float printDepth=0.,printRim=0.,printShade=0.,hollow=0.;
       gl_FragDepth=gl_FragCoord.z;
       vec2 foot=footSpace(skiP.xz);
       float r=pocket(foot);
@@ -285,10 +273,11 @@ export function bindImprint(material,scene,detail=true){
         }
         vec2 slope=vec2(offset.x,-offset.z);
         float h0=imprint(printP,tip);
-        // At grazing angles a piled rim can stand in front of an untouched
-        // texel. Include that silhouette even where the base sample is flat.
-        float crest=texture2D(printMap,(printP+slope*.26)/${span.toFixed(1)}).r;
-        if(abs(h0)>.003||crest>.53||(tip.y>0.&&r<.82)){
+        // Between the lip and the cut, filtered height crosses zero
+        // on a steep wall. Check both signs along the ray so a row
+        // of pinholes cannot show the untouched piste through it.
+        float neighbour=texture2D(printMap,(printP+slope*.26)/${span.toFixed(1)}).r-128./255.;
+        if(abs(h0)>.0001||abs(neighbour)>.002||(tip.y>0.&&r<.82)){
           // Trace the topmost surface of the groove from the eye. Correct
           // depth lets the tail of a board stay visible inside deep snow.
           float h=.91,hit=1.;
@@ -308,8 +297,10 @@ export function bindImprint(material,scene,detail=true){
           }
           vec2 texel=vec2(${(1/ppm).toFixed(3)},0.);
           vec2 at=printP+slope*h;
-          vec2 grad=vec2(imprint(at+texel,tip)-imprint(at-texel,tip),
-                         imprint(at+texel.yx,tip)-imprint(at-texel.yx,tip));
+          vec2 positive=vec2(imprint(at+texel,tip),imprint(at+texel.yx,tip));
+          vec2 negative=vec2(imprint(at-texel,tip),imprint(at-texel.yx,tip));
+          vec2 grad=positive-negative;
+          hollow=printFade*cutOcclusion(positive,negative,h);
           // The wall towards the sun can shade a narrow trench. A broad
           // scraped floor still sees the sky and stays closer to snow white.
           float wall=imprint(at+vec2(L.x,-L.z)*.094,tip)-h;
@@ -323,7 +314,7 @@ export function bindImprint(material,scene,detail=true){
           gl_FragDepth=clip.z/clip.w*.5+.5;
         }
       }
-      oldTrack(printP,L,skiN,age,1.-printFade,px,py,N,printDepth,printRim,printShade);
+      oldTrack(printP,L,skiN,age,1.-printFade,px,py,N,printDepth,printRim,printShade,hollow);
     `)
   }
 }
@@ -343,6 +334,7 @@ function footprint(p,side){
   const sx=sin(p.boardYaw),sz=cos(p.boardYaw)
   const bite=abs(turn)*(1-skid)*(1-.57*powder)
   const width=board ? .135+.61*skid-.059*bite : .061+.182*skid+.124*p.brake-.019*bite
+  const hard=1-smooth((p.snowDepth-.025)/.16)
   const depth=.022+.016*pressure+.011*skid+.067*powder+.43*p.sink
   return {
     x:(p.x+sz*stance-sx*back)*ppm, y:(p.s-sx*stance-sz*back)*ppm,
@@ -352,6 +344,9 @@ function footprint(p,side){
     // Signed half-spacing projected across travel. A board has no neighbour.
     lane:(stance*cos(p.slip)+stagger*slip)*ppm,
     buried:smooth((p.sink-.12)/.15),
+    // A hard piste resolves the loaded steel edge. In powder the
+    // entire base sinks into the same soft-sided channel.
+    hard,lean:turn*(1-skid)**2,berm:hard*(.089+.245*bite+.26*skid),
     bias:.29*turn+.55*slip,bite,skid
   }
 }
@@ -418,7 +413,17 @@ function sweep(field,a,b,bend=0){
         const flute=patch(normal*.41+.21*lump,.72*drift)
         const bed=.85-.11*lump+(.14+.18*bite)*lip+.29*skid*flute
         const weight=max(.22,1-.27*skid-.58*bias-.15*side*side)
-        const depth=pressure*bed*weight*clamp(.5-edge*3.125)*clamp(1-overhang*.34)
+        let cut=pressure*bed*weight
+        const hard=mix(a.hard,b.hard,t)
+        if(hard>0){
+          // Roll the base off the unloaded side. Concentrate the cut
+          // in a narrow slot just inside the engaged steel edge.
+          const lean=mix(a.lean,b.lean,t)
+          const rail=clamp(1-abs(dist-half+.72)*.58)
+          const slot=rail*(.085+1.16*max(0,lean*side)+.35*skid*(1-bias))
+          cut+=hard*(pressure*slot-cut*(.50*abs(lean)-.38*side*lean))
+        }
+        const depth=cut*clamp(.5-edge*3.125)*clamp(1-overhang*.34)
         pixels[index]=min(pixels[index],max(0,128-Math.round(depth)))
       }else if(pixels[index]>=128){
         let mound=clamp(1-abs(edge-.46)*(edge<.46?3.33:1.85))
@@ -428,7 +433,8 @@ function sweep(field,a,b,bend=0){
           const across=abs(normal)-abs(mix(a.lane,b.lane,t))
           mound*=1-.8*buried*clamp(.38+3.6*across/bank)
         }
-        const height=pressure*(.44-.335*bias+.29*lump)*mound*mound*(3-2*mound)*clamp(1-overhang*.52)
+        const berm=mix(a.berm,b.berm,t)*(1+1.38*lump)
+        const height=pressure*(.44-.335*bias+.29*lump+berm)*mound*mound*(3-2*mound)*clamp(1-overhang*.52)
         pixels[index]=max(pixels[index],min(255,128+Math.round(height)))
       }
     }

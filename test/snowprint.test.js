@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {MeshLambertMaterial,Scene} from 'three'
-import {bindImprint,tracks} from '../src/snowprint.js'
+import {MeshLambertMaterial,Object3D,Scene,Vector3} from 'three'
+import {bindImprint,bindPoleBaskets,tracks} from '../src/snowprint.js'
+import {basketOffset} from '../src/poles.js'
 import {createReplay} from '../src/replay.js'
 
 function setup(){
@@ -18,8 +19,34 @@ function setup(){
     carve:0,slip:0,sink:0,snowDepth:0,...options
   })
   const {rider,stance,bows,snowPush}=shader.uniforms
-  return {at,draw,run,reset:run.reset,pose:rider.value,stance:stance.value,bows:bows.value,push:snowPush.value}
+  return {scene,material,baskets:shader.uniforms.baskets.value,
+    at,draw,run,reset:run.reset,pose:rider.value,stance:stance.value,bows:bows.value,push:snowPush.value}
 }
+
+test('snow shading follows both pole baskets at render time between simulation steps',()=>{
+  const {scene,material,baskets}=setup()
+  const root=new Object3D()
+  scene.add(root)
+  const poles=['left','right'].map((side,i)=>{
+    const pole=new Object3D()
+    pole.name='pole-'+side
+    pole.position.set(i-.5,1,0)
+    root.add(pole)
+    return pole
+  })
+  bindPoleBaskets(scene,root)
+  for(const turn of [0,.6,-.3]){
+    root.position.set(turn,3,-8)
+    root.rotation.y=turn
+    poles[0].rotation.x=turn
+    scene.updateMatrixWorld()
+    material.onBeforeRender()
+    for(const [i,pole] of poles.entries()){
+      const point=pole.localToWorld(new Vector3(0,-basketOffset,0))
+      assert.ok(baskets[i].distanceTo(point)<1e-6)
+    }
+  }
+})
 
 test('the front channel follows the loaded edge and does not stamp beyond the bindings',()=>{
   const {draw,at,bows}=setup()
@@ -171,6 +198,30 @@ test('skis cut two grooves with raised lips, a skidding board sweeps a wider cha
   assert.ok(at(.38,.6)<0 && at(-.38,.6)<0)
 })
 
+test('on packed snow the loaded edge cuts deeper than the lifted side in either turn',()=>{
+  const {draw,at,reset}=setup()
+  for(const board of [false,true])for(const sign of [-1,1]){
+    reset()
+    const turn={board,carve:.92*sign,slip:.065*sign,boardYaw:.065*sign,yaw:0,speed:18}
+    for(let j=0;j<=40;j++)draw(j*.3,turn)
+    // Compare the two sides of the same base, straddling the texture
+    // seam for the board. The outside ski carries most of the load.
+    const center=board?0:-.2
+    function flank(side){
+      let peak=0
+      for(let i=0;i<(board?6:3);i++){
+        const x=sign*(center+side*(i+.5)/40)
+        let sum=0
+        for(let j=80;j<400;j++)sum-=at(x,(j+.5)/40)
+        peak=Math.max(peak,sum/320)
+      }
+      return peak
+    }
+    assert.ok(flank(1)>1.6*flank(-1))
+    assert.ok(flank(-1)>0)
+  }
+})
+
 test('pressure and deeper snow increase the cut, even across the texture seam',()=>{
   const {draw,at,reset}=setup()
   function depth(opts){
@@ -234,14 +285,14 @@ test('takeoff, recovery and texture scrolling never bridge gaps or repeat old pr
 
 test('continuous bank height and texture do not depend on the frame spacing of a straight traverse',()=>{
   const {draw,at,reset}=setup()
-  function sample(rate,board){
+  function sample(rate,board,snowDepth){
     reset()
     const angle=.64,sin=Math.sin(angle),cos=Math.cos(angle)
     const slip=board?.77:.09
     for(let frame=0;frame<=rate/2;frame++){
       const metres=30*frame/rate
       draw(metres*cos,{board,boardYaw:angle+slip,slip,carve:.67,x:metres*sin,
-        yaw:angle,speed:30,sink:.09,snowDepth:.6})
+        yaw:angle,speed:30,sink:.15*snowDepth,snowDepth})
     }
     const values=[]
     for(let i=0;i<300;i++){
@@ -253,12 +304,12 @@ test('continuous bank height and texture do not depend on the frame spacing of a
     }
     return values
   }
-  for(const board of [false,true]){
-    const base=sample(120,board)
+  for(const board of [false,true])for(const depth of [0,.6]){
+    const base=sample(120,board,depth)
     const bank=base.reduce((sum,v)=>sum+Math.max(0,v),0)
     assert.ok(bank>1000)
     for(const hz of [20,60,90,144]){
-      const low=sample(hz,board)
+      const low=sample(hz,board,depth)
       const diff=low.reduce((sum,v,i)=>sum+Math.abs(v-base[i]),0)
       assert.ok(diff<bank*.01,`${hz}Hz change ${diff} in bank of ${bank}`)
     }

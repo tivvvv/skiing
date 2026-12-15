@@ -12,6 +12,7 @@ function setup(t){
   const node=props=>({...props,connect(to){this.out=to;return to}})
   const param=()=>({value:0,setTargetAtTime(value,time,tau){
     assert.ok(Number.isFinite(value)&&time>=0&&tau>0)
+    this.target={from:this.value,value,time}
     this.value=value
   }})
   globalThis.window={AudioContext:class{
@@ -80,6 +81,9 @@ test('audible taps follow actual impacts and a double plant triggers one stereo 
   assert.equal(events.length,4)
   const [hard,soft]=events.slice(2)
   assert.ok(hard.buffer.duration>pole.duration)
+  assert.equal(events[0].playbackRate.target,undefined)
+  const tail=hard.playbackRate.target
+  assert.ok(tail.time>hard.time&&tail.value<tail.from)
   assert.ok(soft.playbackRate.value<hard.playbackRate.value)
   assert.ok(soft.out.gain.value<hard.out.gain.value)
   for(const buf of [pole,hard.buffer])for(const ch of [0,1]){
@@ -87,6 +91,50 @@ test('audible taps follow actual impacts and a double plant triggers one stereo 
     assert.ok(data.every(Number.isFinite)&&data.some(x=>Math.abs(x)>.01))
     assert.ok(data[0]===0&&data.at(-1)===0)
   }
+})
+
+test('wind responds to the last ten metres per second and shelter in a tuck',t=>{
+  const {audio,frame,loops,events}=setup(t)
+  audio.sound(true)
+  const fly=patch=>frame({air:2,load:0,speed:43,...patch})
+  fly({speed:33})
+  const wind=loops.filter(src=>src.out.out.gain.value>0)
+  const bright=wind.reduce((a,b)=>a.out.frequency.value>b.out.frequency.value?a:b)
+  const gain=()=>bright.out.out.gain.value
+  const steady=gain()
+  fly()
+  const fast=gain(),open=bright.out.frequency.value
+  assert.ok(fast>steady)
+  fly({tuck:1})
+  assert.ok(gain()<fast&&bright.out.frequency.value<open)
+  const rates=wind.map(src=>src.playbackRate.value)
+  fly({tuck:1,s:42})
+  assert.ok(wind.some((src,i)=>src.playbackRate.value!==rates[i]))
+  assert.equal(events.length,0)
+})
+
+test('edge bite briefly peaks on loading and the wash trails the release',t=>{
+  const {audio,frame,loops,contexts}=setup(t)
+  audio.sound(true)
+  function press(time,carve){
+    contexts[0].currentTime=time
+    frame({carve,speed:22})
+  }
+  press(0,0)
+  const flat=loops.map(src=>src.out.out.gain.value)
+  press(1/60,.94)
+  const edge=loops.reduce((a,b)=>a.out.frequency.value>b.out.frequency.value?a:b)
+  const peak=edge.out.out.gain.value
+  for(let i=2;i<=48;i++)press(i/60,.94)
+  const held=edge.out.out.gain.value
+  assert.ok(peak>1.12*held)
+  press(49/60,0)
+  assert.ok(loops.some((src,i)=>src.out.out.gain.value>flat[i]*1.5))
+  // Resuming an already loaded turn must not trigger a fresh attack.
+  audio.sound(false)
+  audio.sound(true)
+  press(50/60,.94)
+  assert.ok(Math.abs(edge.out.out.gain.value-held)<held*.01)
 })
 
 test('the cutting edge is brighter on skis and gives way to drag and soft snow',t=>{

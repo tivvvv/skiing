@@ -476,8 +476,8 @@ export function createRider(lamps,sky,snowAt) {
       }
       mesh.geometry.setAttribute('coating',new THREE.BufferAttribute(mask,1,true))
     }else{
-      // A constant byte per vertex selects the lower-leg pieces only.
-      // The first mesh of a deck batch is the printed shell itself.
+      // Mark the shins, boots and binding hardware for snow buildup.
+      // The printed deck comes first and has its own snow texture.
       const zones=new Int8Array(mesh.geometry.attributes.position.count)
       if(zone)zones.fill(zone,material===deck?bits[0].attributes.position.count:0)
       mesh.geometry.setAttribute('gaiter',new THREE.BufferAttribute(zones,1))
@@ -802,6 +802,59 @@ export function createRider(lamps,sky,snowAt) {
   head.name='helmet'
   head.position.set(0,.583,-.023)
 
+  function mountHeadlamp(){
+    // A wedge-shaped foot follows the brow above the goggle seal. The
+    // local origin sits on the front glass, shared with the snow beam.
+    add(loft([[-.022,.029,.014,.039],[-.017,.035,.017,.043],
+      [.01,.035,.026,.051],[.017,.034,.031,.056],[.021,.028,.033,.06]],.36,0,20),black)
+    add(loft([[.01,.031,.018],[.013,.036,.021],[.031,.036,.021],
+      [.035,.032,.018]],.48,0,16),navy,0,0,0,pi/2)
+    for(const s of [-1,1]){
+      add(new THREE.CylinderGeometry(.009,.009,.006,12),ink,s*.036,0,.027,0,0,pi/2)
+      add(new THREE.CylinderGeometry(.005,.005,.003,10),grey,s*.039,0,.027,0,0,pi/2)
+      for(let i=-1;i<=1;i++)bar(black,s*.026,i*.005,.01,.009,.002,.004)
+    }
+    bar(orange,0,.021,.021,.02,.006,.012)
+    add(new THREE.CylinderGeometry(.021,.019,.009,24),black,0,0,.007,pi/2)
+    add(new THREE.CylinderGeometry(.018,.016,.003,24),grey,0,0,.0025,pi/2)
+    add(new THREE.CylinderGeometry(.014,.014,.002,24),0xffe1b5,0,0,.001,pi/2)
+    const lamp=batch(head,gear)
+    lamp.name='headlamp'
+    lamp.position.set(0,.18,-.205)
+    lamp.castShadow=false
+    // The visor swaps the helmet to its shadow-only material after the
+    // pose is recorded. Cull the complete lamp at the same instant.
+    Object.defineProperty(lamp,'visible',{get:()=>night.value&&head.material.colorWrite})
+
+    // A shallow diffuser has a bright core, with a softer halo looking
+    // into the beam. Keep it depth tested against the rim in profile.
+    const glow=new THREE.Mesh(new THREE.PlaneGeometry(.18,.18),new THREE.ShaderMaterial({
+      transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
+      vertexShader:`
+        varying vec2 p;
+        varying float facing;
+        void main(){
+          p=position.xy;
+          facing=dot(-normalize(modelViewMatrix[3].xyz),normalize(modelViewMatrix[2].xyz));
+          gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+        }`,
+      fragmentShader:`
+        varying vec2 p;
+        varying float facing;
+        void main(){
+          float d=dot(p,p);
+          float core=1.-smoothstep(.00008,.0002,d);
+          float glow=.39*exp(-2100.*d)+.2*exp(-580.*d);
+          float light=core*(.53+.4*facing)+glow*facing*facing;
+          gl_FragColor=vec4(vec3(1.,.89,.705),light);
+        }`
+    }))
+    glow.position.z=-.0005
+    glow.rotation.y=pi
+    glow.name='headlamp-glow'
+    lamp.add(glow)
+  }
+
   const gathers=[]
   const limbs=[-1,1].map(s=>{
     const side=s<0?'left':'right'
@@ -1013,7 +1066,7 @@ export function createRider(lamps,sky,snowAt) {
     pole.name='pole-'+side
     gathers.push(gatherAt(shin,thigh,1),gatherAt(thigh,shin,-1),
       gatherAt(sleeve,arm,-1),gatherAt(arm,sleeve,1))
-    return {s,ski,shin,thigh,sleeve,arm,hand,pole}
+    return {s,ski,shin,thigh,sleeve,arm,hand,pole,boot:V(),socket:V()}
   })
 
   // A single laminated powder board, including both bindings. Its camber,
@@ -1075,6 +1128,8 @@ export function createRider(lamps,sky,snowAt) {
   let phase=0, steer=0, brake=0, tuck=0, back=0
   let compression=0, landing=0, previousAir=0, vertical=0, slip=0, stroke=0, sweep=0
   let lastSpeed=0,lastTime=0,recoveries=0,tap=0,bank=0
+  let release=0,powder=0
+  let kneeLift=0,armFlight=0,climb=0,touchIn=0
 
   // Integrate a first-order response assuming linear input between physical
   // samples. Holding the latest sample for a whole frame leads the rider by
@@ -1145,7 +1200,7 @@ export function createRider(lamps,sky,snowAt) {
     const brace=.33*moving*skid+.57*aligned*Math.min(1,2*Math.abs(skid))
     const carve=lerp(turn,brace,transfer)
     const tilt=boardRoll(lerp(bank,brace,transfer),skid)
-    const pitch=float*(.108+clamp(vertical*.019,-.14,.11))+.051*back
+    const pitch=.085*float+.112*climb+.051*back
     board.rotation.set(pitch,0,tilt,'ZXY')
     const bankY=Math.sin(tilt)
     board.position.y=.145*Math.abs(bankY)+.38*Math.abs(pitch)*(1-float)
@@ -1156,17 +1211,19 @@ export function createRider(lamps,sky,snowAt) {
     const incline=.85*boardRoll(carve,skid)
     const sin=Math.sin(incline),cos=Math.cos(incline)
     const seat=-.065-.095*flex-.068*heels-.023*toes
-    const height=.928-.165*flex-.065*edge-.046*brake-.045*float
+    const height=.928-.165*flex-.086*edge-.046*brake-.058*kneeLift-.074*compression
     // Load the nose to enter a turn, then settle over the tail. Let the
     // leading leg lengthen as the back knee folds into the arc.
     const crossing=Math.abs(change)
     const drive=body.track('drive',smoothstep(edge,.05,.95)*(1-crossing)*(1-transfer)*(1-float))
     const reachDown=toes*drive
     torso.position.set(seat*cos-height*sin,seat*sin+height*cos+.84*body.track('rise',board.position.y)+bob,
-      -.018-.038*moving-.025*tuck+.136*back+.079*float+.132*drive*(1-.72*back))
+      -.018-.038*moving-.025*tuck+.136*back+.063*kneeLift+.074*climb+.146*drive*(1-.72*back)+.054*powder-.046*release)
     const glance=(1-moving)*Math.sin(t*1.34)
-    const twist=-1.11+.19*moving+.13*tuck-.093*carve-.16*float+.16*slip+.051*glance-.321*heels-.159*change+.066*drive
-    const forward=.084+.16*moving+.286*tuck+.11*float+.13*compression-.122*back-.05*tuck*edge+.046*heels
+    // Open the lead shoulder towards the fall line. Let the hips turn
+    // under it as the trailing arm finishes the previous arc.
+    const twist=-1.11+.19*moving+.13*tuck-.025*carve-.16*float+.137*climb+.16*slip+.051*glance-.433*heels-.263*change+.117*drive
+    const forward=.084+.16*moving+.286*tuck+.15*kneeLift+.16*compression-.122*back-.05*tuck*edge+.046*heels-.124*release-.086*powder
     torso.rotation.set(-forward,twist,-.127-.17*flex-.418*carve-.16*skid-.116*toes-.061*change+bob,'ZXY')
     pelvis.position.copy(torso.position)
     pelvis.rotation.set(-.12*moving+.445*drive,-1.34+.13*slip,-.09-.16*carve,'ZXY')
@@ -1183,13 +1240,13 @@ export function createRider(lamps,sky,snowAt) {
       // The front hand leads the change. Keep the rear arm out through
       // the crossover, then lower it toward the snow on a loaded toe edge.
       const wave=Math.sin(2.4*t+s)*.022
-      const spread=.137+.111*moving+.147*edge+.237*float-.039*tuck+.026*s+.103*crossing+.065*brake
+      const spread=.137+.138*moving+.177*edge+.244*armFlight-.039*tuck+.026*s+.142*crossing+.065*brake
         +(s>0?.104*heels-.244*reachDown:.056*edge)
-      const lift=.114*moving+.07*edge+.272*float+.095*tuck+.042*s+wave
-      const balance=s<0?-.198*heels-.12*toes+.106*change:-.46*heels-.145*toes-.06*change
+      const lift=.114*moving+.085*edge+.214*armFlight+.095*tuck+.042*s+wave+.072*release+.064*powder-.151*s*climb
+      const balance=s<0?-.205*heels-.12*toes+.211*change:-.46*heels-.145*toes-.174*change
       const drag=s<0?.077*toes-.04*heels:-.096*heels-.123*toes-.188*reachDown
-      const reachX=.137+.108*tuck+.094*carve+.057*s-.12*float+balance
-      reach(limb,s<0?reachX:body.track('rear',reachX),
+      const reachX=.137+.108*tuck+.094*carve+.057*s-.12*float+balance+.106*s*climb
+      reach(limb,s<0?reachX:trail.track('rear',reachX),
         -.516+lift+drag,s*spread-.029*tuck-.073*slip,-.79,s>0?1-.88*heels:-1)
       limb.hand.rotateY(-.83)
     }
@@ -1198,47 +1255,64 @@ export function createRider(lamps,sky,snowAt) {
   function rideSkis(t,moving,float,carve,edge,flex,bob,change){
     // Unfold from the tuck before the apex. Move the hips in, leaving the
     // outside leg long and the inside knee folded under a quieter chest.
-    const race=tuck*(1-.53*edge)
-    const stance=.185+.145*brake-.034*race+.012*edge+.017*float
-    const side=carve*(.423-.178*brake-.047*race)
-    const forward=.173+.198*moving+.48*race+.062*edge+.115*float+.12*compression
-      +.15*stroke-.164*back
+    const race=tuck*(1-.48*edge)*(1-.27*powder-.36*release)
+    const stance=.185+.145*brake-.034*race+.035*edge+.017*float-.028*powder
+    const side=carve*(.494-.19*brake-.035*race-.05*powder)
+    const forward=.173+.198*moving+.50*race+.096*edge+.157*kneeLift+.12*compression
+      +.15*stroke-.164*back-.064*powder-.07*release
     const rest=(1-moving)*Math.sin(t*1.23)
-    const twist=.145*carve+.276*slip-.047*(1-moving)+.056*rest-.108*change
+    const twist=.218*carve+.276*slip-.047*(1-moving)+.056*rest-.161*change
     // The active part of a double-pole stroke gets quicker with speed.
     const push=.164*stroke-(.205+.235*smoothstep(lastSpeed,1,5.5))*(1+.26*stroke)*sweep
     const planted=smoothstep(stroke,.55,.86)*(1-smoothstep(-sweep,.03,.87))
     const swing=sweep*sweep*(sweep>0?.128*(1-smoothstep(stroke,.4,.81)):.153)
-    torso.position.set(side+.03*(1-moving)+.029*rest,.952-.211*flex-.049*edge-.054*float+bob,
-      .071+.137*flex+.036*brake+.093*back-.037*edge)
-    torso.rotation.set(-forward,twist,-.259*carve-.024*(1-moving)+bob,'ZXY')
+    torso.position.set(side+.03*(1-moving)+.029*rest,.952-.211*flex-.093*edge-.066*kneeLift-.065*compression+bob,
+      .071+.137*flex+.036*brake+.093*back-.037*edge+.05*powder-.031*release)
+    torso.rotation.set(-forward,twist,-.319*carve-.024*(1-moving)+bob,'ZXY')
     pelvis.position.copy(torso.position)
     pelvis.rotation.set(-forward*.32,-.091*carve,-.51*carve,'ZXY')
     look(-.018-.129*tuck-.09*float+.046*back,-.27*steer-.14*carve+.72*slip+.1*(1-moving)+.214*rest,-.115*carve)
-    for(const limb of limbs) {
-      const {s,ski,shin,thigh}=limb
+    // Leave a little bend in both knees. When the legs are far apart,
+    // lower the pelvis to keep the outside leg within reach at full lean.
+    let ceiling=Infinity
+    for(const {s,ski,boot,socket} of limbs) {
       const inside=s*carve
       const tilt=-.79*bank*(1-brake*.65)+s*.256*brake
-      const pitch=(.071+.04*s)*float+.045*back
-      const advance=inside*.076+.036*s*(1-moving)+.062*s*float
-      ski.position.set(s*stance,.056*Math.abs(Math.sin(tilt))+.026*back+.036*(1+s)*float,-advance)
+      const pitch=(.051+.037*s)*float+.113*climb+.045*back
+      const advance=inside*.106+.036*s*(1-moving)+.075*s*kneeLift
+      ski.position.set(s*stance,.056*Math.abs(Math.sin(tilt))+.026*back+.036*(1+s)*kneeLift,-advance)
       ski.rotation.set(pitch,.25*s*brake+.038*float*s,tilt,'YXZ')
-      ankle.set(0,.157,.018).applyQuaternion(ski.quaternion).add(ski.position)
-      hip.set(s*.091,0,0).applyQuaternion(pelvis.quaternion).add(pelvis.position)
+      boot.set(0,.157,.018).applyQuaternion(ski.quaternion).add(ski.position)
+      socket.set(s*.091,0,0).applyQuaternion(pelvis.quaternion).add(pelvis.position)
+      const dx=socket.x-boot.x,dz=socket.z-boot.z
+      const rise=Math.sqrt(Math.max(0,.817**2-dx*dx-dz*dz))
+      ceiling=Math.min(ceiling,rise+boot.y-socket.y)
+    }
+    const reserve=.03
+    const drop=ceiling<reserve?reserve*(1-Math.tanh((reserve-ceiling)/reserve))-ceiling:0
+    torso.position.y-=drop
+    pelvis.position.y-=drop
+    for(const limb of limbs) {
+      const {s,shin,thigh,boot,socket}=limb
+      const inside=s*carve
+      ankle.copy(boot)
+      hip.copy(socket)
+      hip.y-=drop
       leg(shin,thigh,.33*carve-s*.25*brake,-1)
       // The inside hand drops toward the snow while the outside arm moves
       // forward across the body. A double push uses the full pole cycle.
       const plant=Math.max(0,s*tap)
-      const open=.126+.085*moving+.092*edge+.193*float-.19*race+.091*brake+.094*Math.max(0,-inside)
+      const open=.126+.085*moving+.130*edge+.262*armFlight-.217*race+.091*brake+.051*Math.max(0,-inside)
+        +.071*release+.072*powder
       const wave=Math.sin(2.9*t+s)*.014
-      const height=-.464+.123*moving+.194*race+.294*float-.124*inside+.045*s*(1-moving)+.018*s*rest
+      const height=-.464+.123*moving+.194*race+.198*armFlight-.106*inside+.045*s*(1-moving)+.018*s*rest+.04*powder-.08*climb
       const pressure=Math.max(plant,planted)
-      const lift=(inside>0?.053:.099)*smoothstep(Math.abs(inside),.44,.93)+.079*Math.max(0,-s*tap)
+      const lift=(inside>0?.061:.099)*smoothstep(Math.abs(inside),.44,.93)+.079*Math.max(0,-s*tap)
       const clearance=swing+.295*float+lift*(1-pressure)
       const spread=.145+.065*edge+.114*float+.151*race-.087*inside
       const width=stance+.177+.105*brake
       reach(limb,s*open-.019*carve,height+wave+.108*sweep+.066*plant,
-        -.183-.084*moving-.079*race+.106*inside+.093*float+push-.054*s*(1-moving)-.155*plant,
+        -.183-.084*moving-.079*race+.118*inside+.123*armFlight+.115*climb+push-.054*s*(1-moving)-.155*plant-.057*release,
         s*(.57-.24*race),.85,{clearance,spread,width,pressure,push:planted})
     }
   }
@@ -1247,8 +1321,8 @@ export function createRider(lamps,sky,snowAt) {
     icing.value=.83+.32*(p.powder||0)+(p.weather===2?.28:0)
     night.value=p.weather===3
     if(night.value&&lamps){
-      // The gradient of the same field used on the snow points to the
-      // nearest lit window. Map the downhill coordinate back to world -Z.
+      // Follow the gradient of the combined light from lodges and lifts.
+      // Downhill distance increases along world -Z.
       const {x,s}=p,k=lampAt(lamps,x,s)
       if(k>0){
         const dx=lampAt(lamps,x+1,s)-lampAt(lamps,x-1,s)
@@ -1263,6 +1337,8 @@ export function createRider(lamps,sky,snowAt) {
   // impulse and gear selection completely separate from the photo cursor.
   const poses=createHistory(),parts=[]
   root.traverse(part=>{if(part!==root)parts.push(part)})
+  // This rigid attachment has no independent joints to record.
+  mountHeadlamp()
   const allocate=()=>new Float64Array(3+10*parts.length)
   const next=V(),rotation=new Float64Array(4)
   let liveFlex=0,liveBoard=false,retained=0
@@ -1308,14 +1384,18 @@ export function createRider(lamps,sky,snowAt) {
   function update(p,dt,t) {
     lightCloth(p)
     const speed=Math.abs(p.speed||0),moving=smoothstep(speed,0,8)
-    const air=Math.max(p.air||0,0),float=smoothstep(air,0,.42)
+    const air=Math.max(p.air||0,0),velocity=p.jump||0
+    // Estimate the remaining flight above the tangent of the landing.
+    // Pull the boots up after takeoff, then reach down before contact.
+    const remaining=air?(velocity+Math.sqrt(velocity*velocity+19.62*air))/9.81:0
+    const float=smoothstep(air,0,.67)*smoothstep(remaining,0,.17)
+    kneeLift=smoothstep(air,.04,1.08)*smoothstep(remaining,.035,.37)
+    climb=float?float*Math.tanh(velocity*.28):0
     // The first displayed pose after a restart may already be several
     // physics steps in. Drop any lean or landing impulse from the old run.
     const snap=p.idle||p.time===0||p.time<lastTime||p.recoveries>recoveries||liveBoard!==!!p.board
     lastTime=p.time||0
     recoveries=p.recoveries||0
-    // Resolve touchdown within the last frame. Integrate a short compression
-    // against a longer release so the knees absorb the same impulse at 20 Hz.
     // Flight is the physics contact flag. Interpolated air and vertical speed
     // can both be tiny but nonzero on the frame just after contact.
     const grounded=p.flight===0||air===0
@@ -1326,23 +1406,29 @@ export function createRider(lamps,sky,snowAt) {
     const rate=target>retained?6.4:.32+.012*speed
     retained=snap?target:retained+(target-retained)*-Math.expm1(-dt*rate)
     drift.level.value=retained
-    let age=dt
     if(snap){
-      phase=compression=landing=0
+      phase=compression=landing=touchIn=0
       lastSpeed=speed
     }else if(previousAir>0 && grounded && vertical<0){
+      // The contact flag can arrive one interpolation sample before
+      // the boots. Carry the remaining fraction through the next frame.
       const hit=Math.sqrt(vertical*vertical+19.62*previousAir)
-      age=Math.max(0,dt-2*previousAir/(hit-vertical))
+      touchIn=2*previousAir/(hit-vertical)
+      if(!air)touchIn=Math.min(touchIn,dt)
       landing=clamp(hit*.21,0,1)
     }
-    const relax=Math.exp(-age*7)
-    compression=compression*Math.exp(-dt*24)+landing*(24/17)*(relax-Math.exp(-age*24))
+    // Integrate the damped compression exactly over the time on snow.
+    const age=Math.max(0,dt-touchIn)
+    touchIn=Math.max(0,touchIn-dt)
+    const relax=Math.exp(-age*9.6)
+    compression=compression*Math.exp(-dt*9.6)+landing*14*age*relax
     landing*=relax
     previousAir=grounded?0:air
-    vertical=p.jump||0
+    vertical=velocity
     quick.step(dt,snap)
     body.step(dt,snap)
     trail.step(dt,snap)
+    armFlight=.32*float+.68*body.track('armFlight',float)+.19*compression
     const drive=pi*(p.pole||0)
     const input=clamp(p.steer||0,-1,1),pressure=clamp(p.carve??input,-1,1)
     stroke=quick.track('stroke',Math.sin(drive)**2)
@@ -1368,8 +1454,19 @@ export function createRider(lamps,sky,snowAt) {
     bank=(.91*feet+.09*steer)*contact
     const carve=lerp(bank,body.track('lean',pressure)*contact,.68)
     const edge=body.track('edge',Math.abs(pressure))*contact
-    const flex=clamp(.304*moving+.185*edge+.183*brake+.53*tuck*(1-(p.board?.14:.39)*edge)+.36*float+.205*stroke
-      +.156*back+.89*compression+.154*(load-1),0,1)
+    // A new edge starts at the feet. Extend through the short interval
+    // when they flatten but the previous turn still loads the legs.
+    const leaving=Math.max(0,trail.track('arc',Math.abs(pressure))-Math.abs(feet))
+    release=quick.track('release',clamp(leaving+.52*Math.abs(change),0,1))*moving*(1-float)*(1-brake)
+    powder=body.track('powder',(p.powder||0)*(.46+.54*smoothstep(p.sink||0,.025,.32)))*moving*(1-float)
+    // The legs take the first change of slope. Settle back into a
+    // sustainable stance on a long bank under the same load.
+    const shock=load-trail.track('support',p.load??1)
+    const support=clamp(.26*(load-1)+.24*shock,-.19,.28)
+    // Gradually return control to the slope load as the impact fades.
+    const absorb=lerp(support,-.19,landing*landing)*(1-float)
+    const flex=clamp(.304*moving+.185*edge+.183*brake+.53*tuck*(1-(p.board?.14:.39)*edge)+.494*kneeLift+.205*stroke
+      +.156*back+.565*compression+absorb-.34*release-.104*powder,0,1)
     const bob=breath+chatter+.006*moving*(p.powder||0)*Math.sin(.72*phase)
     board.visible=liveBoard=!!p.board
     poles.begin(p,snap,dt)
