@@ -4,10 +4,10 @@ import {DirectionalLight,Group,Vector3} from 'three'
 import {crystals,spray} from '../src/powder.js'
 import {createBeam} from '../src/headlamp.js'
 
-function setup(height=()=>0){
+function setup(height=()=>0,rival=false){
   const group=new Group(),scene=new Group(),sun=new DirectionalLight()
   scene.add(group,sun)
-  const plume=spray(group,{height})
+  const plume=spray(group,{height},rival)
   const mesh=group.children[0]
   const pose={x:0,y:0,s:0,speed:22,yaw:0,boardYaw:0,carve:0,slip:0,brake:0,
     tuck:0,air:0,load:1,snowDepth:.64,sink:.12,impact:0}
@@ -207,6 +207,103 @@ test('a landing throws a single burst on both sides, then the wake expires in ai
   assert.equal(geo.instanceCount,0)
 })
 
+test('only airborne shards in the path of the following rider brush the suit',()=>{
+  const {plume,pose,geo}=setup(undefined,true)
+  const {origin,flow,params,slopes}=geo.attributes
+  const leader={...pose,s:13,speed:34,carve:.72}
+  plume.update(leader,.02,1)
+  assert.ok(geo.instanceCount>0)
+  // Isolate one moving chip, with a known position after drag and fall.
+  // Both the rider and the particle are on a sloping traverse.
+  geo.instanceCount=1
+  const dx=.16,ds=-.36,x=1,s=3,age=.25,flight=(1-Math.exp(-age*1.25))/1.25
+  const y=x*dx+s*ds,climb=.52,rise=(climb+9.81*(age-flight)/1.25)/flight
+  const rider={...pose,x,y,s,carve:0,sink:0,speed:31,yaw:.47}
+  const sx=Math.sin(rider.yaw),sz=Math.cos(rider.yaw)
+  origin.setXYZW(0,x+3*flight,y+(3*dx-5*ds)*flight,-s+5*flight,1-age)
+  flow.setXYZW(0,-3,rise-3*dx+5*ds,-5,.62)
+  slopes.setXY(0,dx,ds)
+  params.setXYZW(0,.023,1,0,-1)
+  function sample(offset=0,back=0,patch={}){
+    const rx=offset*sz-back*sx,rs=-offset*sx-back*sz
+    plume.follow({...rider,x:x+rx,s:s+rs,y:y+rx*dx+rs*ds,...patch},leader)
+    return plume.wash()
+  }
+  const direct=sample()
+  assert.ok(direct>.1&&direct<1)
+  assert.equal(sample(0,0,{speed:0}),0)
+  assert.equal(sample(0,0,{y:y+.7}),0)
+  assert.equal(sample(-.57),0)
+  assert.equal(sample(.57),0)
+  assert.ok(sample(.35)>0&&sample(.35)<direct)
+  assert.ok(sample(0,.86)>0)
+  assert.equal(sample(0,-1.3),0)
+  for(const kind of [-2,0,8,12,16,20]){
+    params.setW(0,kind)
+    assert.equal(sample(),0)
+  }
+  params.setW(0,-1)
+  flow.setW(0,.23)
+  assert.equal(sample(),0)
+  flow.setW(0,.62)
+  assert.equal(sample(),direct)
+  plume.reset()
+  assert.equal(plume.wash(),0)
+})
+
+test('both wakes part, only one follows the visor and a seek restores both live uniforms',()=>{
+  for(const rival of [false,true]){
+    const {plume,pose}=setup(undefined,rival)
+    const {chaser,heading,pace}=plume.uniforms
+    const state=()=>[...chaser.value.toArray(),...heading.value.toArray(),pace.value]
+    const leader={...pose,s:15,speed:30},trailer={...pose,s:8,speed:29,carve:.64,yaw:.17}
+    plume.update(leader,.02,1)
+    plume.follow(trailer,leader)
+    const live=state()
+    assert.equal(chaser.value.w,1)
+    assert.equal(heading.value.x,Math.sin(trailer.yaw))
+    assert.equal(pace.value,rival?trailer.speed:0)
+    plume.seek(leader,.93)
+    plume.follow({...trailer,s:12,carve:-.23,yaw:-.5},leader)
+    assert.notDeepEqual(state(),live)
+    plume.seek(leader,.94)
+    plume.follow(null,leader)
+    assert.equal(chaser.value.w,0)
+    plume.resume()
+    assert.deepEqual(state(),live)
+    for(const patch of [{s:34},{s:-50},{x:45},{idle:true},{speed:2}]){
+      plume.follow({...trailer,...patch},leader)
+      assert.equal(chaser.value.w,0)
+    }
+  }
+})
+
+test('a collision scatters chips on the struck side only after contact, even on a fading landing',()=>{
+  const {plume,pose,geo,mesh}=setup()
+  const {origin,flow}=geo.attributes
+  for(const side of [-1,1]){
+    plume.reset()
+    const collision={at:2.49,strength:.82,yaw:0,slip:0,side}
+    const p={...pose,speed:0,hit:1,time:2.5,yaw:side*1.26,impact:.79,collision}
+    plume.update(p,.05,18,0)
+    const n=geo.instanceCount
+    assert.equal(n,Math.floor(129*collision.strength))
+    let toward=0
+    for(let i=0;i<n;i++){
+      assert.ok(origin.getW(i)>=17.99-1e-6)
+      if(flow.getX(i)*side>0)toward++
+    }
+    assert.ok(toward>.6*n&&toward<.88*n)
+    const emitted=capture(mesh)
+    plume.seek(p,17.98)
+    assert.equal(mesh.visible,false)
+    plume.resume()
+    assert.deepEqual(capture(mesh),emitted)
+    plume.update(p,.05,18.05,0)
+    assert.equal(geo.instanceCount,n)
+  }
+})
+
 test('landing on a firm piste carries the fan forward, a collision does not',()=>{
   const {plume,pose,geo}=setup()
   const {flow,params}=geo.attributes
@@ -232,7 +329,7 @@ test('landing on a firm piste carries the fan forward, a collision does not',()=
 
 test('crystal exposure follows replay speed without carrying a previous frame forward',()=>{
   const group=new Group()
-  const dust=crystals(group,{})
+  const dust=crystals(group)
   const {rush}=group.children[0].material.uniforms
   function at(speed){
     dust({speed,yaw:.3},speed/10,speed)
@@ -268,18 +365,20 @@ test('powder transmits warm sunlight at dusk and loses it in shadow or under clo
   assert.deepEqual(scatter,dusk)
 })
 
-test('airborne crystals and spray share the athlete lamp without extra particle pools',()=>{
-  const scene=new Group(),group=new Group(),world={freeride:true,height:()=>0}
+test('airborne crystals and spray share both headlamps without extra particle pools',()=>{
+  const scene=new Group(),group=new Group(),world={height:()=>0}
   scene.add(group)
   const beam=scene.userData.beam=createBeam()
   spray(group,world)
-  crystals(group,world)
+  crystals(group)
   assert.equal(group.children.length,2)
-  assert.equal(group.children[1].geometry.getAttribute('position').count,588+540)
+  assert.equal(group.children[1].geometry.getAttribute('position').count,588)
   for(const mesh of group.children){
     const {uniforms}=mesh.material
     assert.equal(uniforms.lampOrigin,beam.lampOrigin)
     assert.equal(uniforms.lampAxis,beam.lampAxis)
+    assert.equal(uniforms.rivalOrigin,beam.rivalOrigin)
+    assert.equal(uniforms.rivalAxis,beam.rivalAxis)
   }
 })
 
@@ -292,6 +391,30 @@ function capture(mesh){
     data:fields.map(name=>geo.getAttribute(name).array.slice())
   }
 }
+
+test('replaying a shot and rendering the rival leave the next live spray unchanged',()=>{
+  const a=setup(),b=setup(),opponent=setup(undefined,true)
+  const step=(actor,i)=>{
+    const {pose,plume}=actor
+    pose.s=pose.speed*i/60
+    pose.carve=.73
+    plume.update(pose,1/60,i/60)
+  }
+  for(let i=1;i<=90;i++){
+    step(a,i)
+    if(i===61){
+      for(let j=0;j<32;j++)b.plume.seek(b.pose,.62+j/6000)
+      b.plume.resume()
+    }
+    step(opponent,i)
+    step(b,i)
+  }
+  assert.deepEqual(capture(a.mesh),capture(b.mesh))
+  assert.notDeepEqual(a.geo.attributes.flow.array,opponent.geo.attributes.flow.array)
+  b.plume.reset()
+  for(let i=1;i<=90;i++)step(b,i)
+  assert.deepEqual(capture(a.mesh),capture(b.mesh))
+})
 
 test('the last eight seconds survive multiple wraps and resuming preserves the live emitter',()=>{
   const {plume,pose,mesh,geo,scene,sun}=setup()

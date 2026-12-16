@@ -28,11 +28,11 @@ function fixture(index=0){
 }
 
 test('both rigid poles skim the rendered snow on a traverse and through a tuck, including deep depressions',()=>{
-  for(const route of [0,3]){
+  for(const route of [0,1])for(const deep of [false,true]){
     const {p,poles,frame,snowAt}=fixture(route)
     for(let i=0;i<220;i++){
-      const sink=route===3?.34+.25*Math.sin(i*.083):0
-      const contacts=frame({s:8+i*.2,speed:23,tuck:i>=100?1:0,boardYaw:Math.sin(i*.07),sink,powder:route===3?1:0})
+      const sink=deep?.34+.25*Math.sin(i*.083):0
+      const contacts=frame({s:8+i*.2,speed:23,tuck:i>=100?1:0,boardYaw:Math.sin(i*.07),sink,powder:deep?1:0})
       assert.equal(contacts.length,2)
       for(const c of contacts){
         const pole=poles[c.side<0?0:1],end=tip(pole),origin=pole.getWorldPosition(new Vector3())

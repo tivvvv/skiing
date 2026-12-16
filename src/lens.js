@@ -16,7 +16,11 @@ export function viewpoint(index,p,replay,world){
   if(index===5){
     const path=flightPath(replay,world)
     const side=path?.side??1
-    return followRoofs({index,angle:angle*side,side,tilt:tilt+(path?.rise??0),radius,fov,near:16,far:112,path},world,replay)
+    // Follow a finish from uphill, so neither the banner nor the clock
+    // crosses the racer. Choose once for the whole clip, including seeks.
+    const finish=world?.length-(path?.end??p.s)<62
+    const bearing=finish?.65:angle
+    return followRoofs({index,angle:bearing*side,side,tilt:tilt+(path?.rise??0),radius,fov,near:16,far:112,path,finish},world,replay)
   }
   // See the leading edge on the inside of the turn, clear of the plume.
   const side=Math.abs(p.carve)>.16?Math.sign(p.carve):p.board?-1:1
@@ -42,7 +46,7 @@ function flightPath(replay,world){
     keys.push({x:p.x,s:p.s,y:p.y-p.sink})
     // When the line comes near the trees, film from the piste side.
     // Select the bank once so it never flips in the middle of the shot.
-    if(world?.width&&!world.freeride){
+    if(world?.width){
       const x=p.x-world.center(p.s),clear=world.width(p.s)-Math.abs(x)
       if(clear<margin){margin=clear;side=x>0?-1:1}
     }
@@ -60,7 +64,7 @@ function flightPath(replay,world){
     const blend=k=>a*keys[i][k]+b*keys[i+1][k]+c*keys[i+2][k]+d*keys[i+3][k]
     return {x:blend('x'),y:blend('y'),s:blend('s')}
   }
-  return {at,heading,side,rise:.55*smooth((8-margin)/11)}
+  return {at,heading,side,end:last.s,rise:.55*smooth((8-margin)/11)}
 }
 
 // A lens can be behind a wind lip even if its eye is clear.
@@ -95,7 +99,7 @@ function roofAngle(houses,p,bearing,radius){
 }
 
 const orbitRadius=(radius,arc)=>clamp(radius*(1+arc*(.60*arc-.24)),2.35,23)
-const droneAngle=(arc,tall)=>.53*tall+(.13-.08*tall)*arc
+const droneAngle=(arc,tall,finish)=>(finish?-1:1)*(.53*tall+(.13-.08*tall)*arc)
 
 // Plan the rise before a house comes between the lens and the skier.
 // The same path plays in either direction and on a direct seek.
@@ -117,7 +121,7 @@ function followRoofs(view,world,replay,focusTime){
     for(const key of keys){
       const {p,houses}=key
       const arc=view.index===4?p.orbit:0
-      const yaw=drone?angle+side*droneAngle(p.orbit,tall)-(view.path?.heading??0)
+      const yaw=drone?angle+side*droneAngle(p.orbit,tall,view.finish)-(view.path?.heading??0)
         :angle+side*1.24*arc-p.pan
       key.tilt=roofAngle(houses,p,yaw,drone?radius:orbitRadius(radius,arc))
       const weight=focusTime===undefined?1:1+6*smooth(1-Math.abs(p.at-focusTime)*2)
@@ -158,7 +162,7 @@ function aerial(camera,world,p,view,width,height,tall){
   // Keep a long, slow diagonal across the hill. A portrait composition
   // looks more directly uphill to leave room on both sides of a turn.
   const heading=view.path?.heading??0
-  const angle=view.angle+view.side*droneAngle(arc,tall)
+  const angle=view.angle+view.side*droneAngle(arc,tall,view.finish)
   const bearing=angle-heading,dx=sin(bearing),dz=cos(bearing)
   const grade=world.base?atan2(world.base(station-120)-world.base(station+120),240):.33
   const normal=clamp(view.tilt+(.33-grade)*.52-.028*arc,.32,1.50)
@@ -168,7 +172,7 @@ function aerial(camera,world,p,view,width,height,tall){
   const rx=dx*range+x*follow,rz=dz*range-s*follow
   // When pulled back over the uphill ridge, leave room under the
   // camera for the trees. The allowance tapers to zero at the skier.
-  const headroom=(world.freeride?8:26)*smooth((view.radius-32)/54)
+  const headroom=26*smooth((view.radius-32)/54)
   const top=clearance(world,p,rx,rz,target+y*follow+view.radius*sin(tilt),headroom)
   const pitch=atan2(top-target-y*follow,range)
   camera.position.set(p.x+rx,top,-p.s+rz)
@@ -176,7 +180,10 @@ function aerial(camera,world,p,view,width,height,tall){
   camera.fov=view.fov+10*tall
   // Clear the two-row shutter controls in short portrait windows.
   const drop=.158-.09*smooth((600-height)/180)*smooth((565-width)/160)
-  camera.setViewOffset(width,height,-width*.182*sin(angle),height*drop*cos(angle),width,height)
+  // From uphill, the finish is above the skier in the image. Leave
+  // the upper third clear for the clock and the foot of the valley.
+  const lead=view.finish?-.75:1
+  camera.setViewOffset(width,height,-width*.182*lead*sin(angle),height*drop*lead*cos(angle),width,height)
   // The skier can move in the frame. Focus on their actual depth.
   return cos(pitch)*(rx*dx+rz*dz)+sin(pitch)*(top-target)
 }
@@ -216,11 +223,11 @@ export function compose(camera,world,p,view,width,height){
 
 // Integrate a circular aperture. A parallel shift of the sensor keeps
 // the skier's focal plane fixed, even in an off-centre composition.
-export function expose(camera,distance,count,draw){
+export function expose(camera,distance,count,draw,portrait=true){
   const {offsetX,offsetY,width,height}=camera.view
   const focus=camera.position.clone()
   const scale=height/(2*distance*Math.tan(camera.fov*Math.PI/360))
-  const aperture=Math.min(.029,.006*distance)
+  const aperture=portrait?Math.min(.029,.006*distance):0
   try{
     for(let i=0;i<count;i++){
       const radius=aperture*Math.sqrt((i+.5)/count)
@@ -236,9 +243,34 @@ export function expose(camera,distance,count,draw){
   }
 }
 
-// Keep the original framing on any aspect ratio. Limit total pixel count
-// as well as each dimension to protect the WebGL drawing buffer on phones.
-export function exportRatio(width,height,compact,limit){
-  const pixels=compact?3686400:8294400
-  return Math.min(Math.sqrt(pixels/(width*height)),Math.min(limit,compact?2560:3840)/Math.max(width,height))
+// Move the camera with the skier during a short exposure. Keep the
+// selected bearing and framing fixed while the terrain, spray and other
+// racer move past at their actual relative speeds. Sampling in time
+// order lets the track renderer extend the same patch between frames.
+export function panShot(camera,distance,count,draw,{portrait,pose,replay,track}){
+  // Use a faster shutter for a spinning rider. Wrap the angle across
+  // touchdown so a completed revolution is never mistaken for a snap.
+  const a=replay.sample(pose.at-.008),b=replay.sample(pose.at+.008)
+  const turn=field=>{
+    const delta=(b[field]??0)-(a[field]??0)
+    return Math.atan2(Math.sin(delta),Math.cos(delta))
+  }
+  const rotation=Math.hypot(turn('flip'),turn('spin'))
+  const span=Math.min(replay.end-replay.start,.012,distance*.026/Math.max(1,pose.speed),
+    .0032*distance*(b.at-a.at)/Math.max(.0001,rotation))
+  const start=clamp(pose.at-span/2,replay.start,replay.end-span)
+  const origin=camera.position.clone(),subject=origin.clone()
+  track(pose,origin)
+  const depth=-camera.worldToLocal(subject.copy(origin)).z
+  expose(camera,depth,count,i=>{
+    const t=start+span*(i+.5)/count
+    let p=replay.sample(t)
+    // An impact can move the bindings discontinuously to clear a trunk.
+    // Do not smear that correction across the frame.
+    const travel=Math.hypot(p.x-pose.x,p.y-pose.y,p.s-pose.s)
+    if(travel>Math.abs(t-pose.at)*(Math.max(p.speed,pose.speed)+12)+.045)p=pose
+    track(p,subject)
+    camera.position.add(subject.sub(origin))
+    draw(i,p)
+  },portrait)
 }

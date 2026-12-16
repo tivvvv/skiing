@@ -1,16 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {Group,Scene} from 'three'
-import {course,createRun,driftDepth} from '../src/world.js'
-import {slopeGeometry} from '../src/slopegeometry.js'
-import {iceGrains,sastrugi} from '../src/snowrelief.js'
+import {course} from '../src/world.js'
+import {iceGrains} from '../src/snowrelief.js'
 import {spindrift} from '../src/spindrift.js'
-
-function done(strip){
-  let part
-  do part=strip.next();while(!part.done)
-  return part.value
-}
 
 test('ice highlights remain sparse and balanced in all four viewing directions',()=>{
   const {size,data}=iceGrains()
@@ -30,57 +23,8 @@ test('ice highlights remain sparse and balanced in all four viewing directions',
   assert.ok(active<.02*size*size&&bright>.1*active&&bright<.3*active)
 })
 
-test('wind crust slopes follow the height field across both wrap seams',()=>{
-  const {size,data}=sastrugi()
-  assert.deepEqual(data,sastrugi().data)
-  const at=(x,y)=>data[4*(((x+size)%size)+size*((y+size)%size))+2]
-  const byte=x=>Math.max(0,Math.min(255,128+x))
-  let high=0,flat=0
-  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
-    const k=4*(y*size+x)
-    // Decode the central difference from 0.2 m of height. Each height
-    // and slope channel has at most half a quantisation step of error.
-    const dx=.1*size/24,dy=.1*size/16
-    const along=dx*(at(x-1,y)-at(x+1,y))
-    const across=dy*(at(x,y-1)-at(x,y+1))
-    assert.ok(Math.abs(data[k]-byte(along))<=dx+.501)
-    assert.ok(Math.abs(data[k+1]-byte(across))<=dy+.501)
-    if(at(x,y)>90)high++
-    if(at(x,y)<4)flat++
-  }
-  assert.ok(high>.02*size*size&&flat>.26*size*size)
-})
-
-test('loose snow colours match the settled running depth and morph across detail levels',()=>{
-  const world=course(3),strip=slopeGeometry(world)
-  const far=done(strip(28,false)),near=done(strip(28,true,far)),next=done(strip(29,false))
-  const a=far.attributes.depthOfSnow,b=near.attributes.depthOfSnow,c=next.attributes.depthOfSnow
-  const pos=near.attributes.position
-  let n=1
-  while(pos.getZ(n)===pos.getZ(0))n++
-  const ratio=(b.count-n)/(a.count-n)
-  for(let k=0;k<b.count;k++){
-    const row=Math.floor(k/n)/ratio,lo=Math.floor(row)*n+k%n,hi=Math.min(lo+n,a.count-1)
-    const depth=driftDepth(pos.getX(k),-pos.getZ(k))
-    assert.ok(Math.abs(b.getX(k)-depth)<.002)
-    const old=a.getX(lo)+(a.getX(hi)-a.getX(lo))*(row%1)
-    assert.ok(Math.abs(b.getY(k)-old)<.002)
-    if(k<n)assert.equal(b.getX(b.count-n+k),c.getX(k))
-  }
-  for(const mesh of [near,far,next])mesh.dispose()
-
-  const {p,step,reset}=createRun(world)
-  for(const s of [125,500,825,1201,1683,2516]){
-    reset()
-    const x=world.center(s)
-    Object.assign(p,{idle:false,x,s,y:world.height(x,s)})
-    for(let i=0;i<200;i++)step(1/120,{brake:true})
-    assert.ok(Math.abs(p.snowDepth-driftDepth(p.x,p.s))<.0001)
-  }
-})
-
 test('crosswind spines follow the ground and restore after weather changes and seeking',()=>{
-  const scene=new Scene(),group=new Group(),world=course(3)
+  const scene=new Scene(),group=new Group(),world=course(1)
   const shade=(x,s,m)=>.2*m+.12*Math.sin(x+s)+.12
   scene.userData.shadowAt=shade
   scene.add(group)

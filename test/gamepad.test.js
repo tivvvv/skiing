@@ -43,9 +43,9 @@ test('button actions fire once and are scoped to their screen',()=>{
     menu:{0:'start',2:'equipment',3:''},
     run:{1:'clean',2:'recover',3:'camera',5:'photo',9:'pause'},
     pause:{0:'resume',1:'home',2:'again',5:'photo',9:'resume'},
-    photo:{0:'capture',1:'exitPhoto',2:'clean',3:'angle',4:'play',5:'exitPhoto',9:'exitPhoto',11:'rate'},
+    photo:{0:'capture',1:'exitPhoto',2:'clean',3:'angle',4:'play',5:'exitPhoto',9:'exitPhoto',10:'highlight',11:'rate'},
     settings:{0:'home',1:'home',9:'home'},
-    finish:{0:'again',1:'home',5:'photo'}
+    finish:{0:'again',1:'home',3:'saveFinish',5:'photo'}
   }
   for(const [mode,map] of Object.entries(bindings)){
     for(const [button,action] of Object.entries(map)){

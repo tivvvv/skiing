@@ -1,8 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {controls,steerAxis} from '../src/controls.js'
+import {BACKFLIP} from '../src/stunts.js'
 
-const idle={turn:0,tuck:false,brake:false,back:false,jump:false}
+const idle={turn:0,tuck:false,sprint:false,brake:false,back:false,jump:false}
 
 test('thumb position scales with rail width, with neutral play and full lock at each arrow',()=>{
   for(const radius of [30,45,60,120]){
@@ -36,6 +37,42 @@ test('a steering thumb can cross centre with the other thumb still accelerating'
   assert.equal(input.turn,null)
   assert.ok(input.sample(false,idle).tuck)
   input.lift(8)
+  assert.deepEqual(input.sample(false,idle),{...idle,assist:false})
+})
+
+test('one sliding thumb releases the tuck, flips once and returns to brace while the other steers',()=>{
+  const input=controls(),sample=()=>input.sample(true,idle)
+  input.press(1,'steer',.26)
+  input.press(2,'KeyW')
+  assert.equal(sample().tuck,true)
+  assert.ok(input.slide(2,'KeyX'))
+  assert.equal(input.held('KeyW'),false)
+  assert.deepEqual(sample(),{...idle,turn:.26,assist:true,tricks:BACKFLIP})
+  assert.equal(input.slide(2,'KeyX'),false)
+  assert.equal(sample().tricks,undefined)
+  assert.ok(input.slide(2,'KeyW'))
+  assert.equal(input.held('KeyX'),false)
+  input.lift(2)
+  assert.deepEqual(sample(),{...idle,turn:.26,assist:true,pressTuck:true})
+  assert.deepEqual(sample(),{...idle,turn:.26,assist:true})
+})
+
+test('sliding cannot change other controls, take a held key or resume a cancelled contact',()=>{
+  const input=controls()
+  input.press(1,'steer',-.2)
+  input.press(2,'KeyW')
+  input.press(3,'KeyX')
+  assert.equal(input.slide(1,'KeyW'),false)
+  assert.equal(input.slide(2,'KeyX'),false)
+  assert.equal(input.slide(3,'KeyW'),false)
+  input.lift(3)
+  for(const code of ['Space','KeyC','KeyS','KeyE','KeyG','steer']){
+    assert.equal(input.slide(2,code),false)
+  }
+  assert.equal(input.turn,-.2)
+  assert.equal(input.held('KeyW'),true)
+  input.clear()
+  assert.equal(input.slide(2,'KeyX'),false)
   assert.deepEqual(input.sample(false,idle),{...idle,assist:false})
 })
 
@@ -78,18 +115,17 @@ test('digital steering overrides a deflected pad and a centred thumb takes over 
   assert.deepEqual(read(),{...pad,assist:true})
 })
 
-test('only unbraked, assisted freeride keys request progressive steering',()=>{
+test('only unbraked, assisted keys request progressive steering',()=>{
   const input=controls(),pad={...idle,turn:-1}
-  const read=()=>input.sample(true,pad,true)
+  const read=()=>input.sample(true,pad)
   assert.deepEqual(read(),{...pad,assist:true})
   input.press(1,'steer',1)
   assert.deepEqual(read(),{...pad,turn:1,assist:true})
   input.down('KeyA')
   assert.equal(read().progressiveTurn,true)
-  assert.deepEqual(input.sample(false,pad,true),{...pad,assist:false})
-  assert.deepEqual(input.sample(true,pad,false),{...pad,assist:true})
+  assert.deepEqual(input.sample(false,pad),{...pad,assist:false})
   input.down('ArrowRight')
-  assert.deepEqual(read(),{...pad,turn:0,assist:true})
+  assert.deepEqual(read(),{...pad,turn:0,assist:true,cancelTurn:true})
   input.up('KeyA')
   assert.equal(read().progressiveTurn,true)
   input.down('ArrowDown')
@@ -117,7 +153,7 @@ test('returning from a photo preserves held keys but not a released edge, jump o
   for(const code of ['ArrowRight','KeyW','Space'])input.down(code)
   input.press(4,'KeyS')
   input.clear(true)
-  assert.deepEqual(input.sample(true,idle),{...idle,tuck:true,turn:1,assist:true})
+  assert.deepEqual(input.sample(true,idle),{...idle,tuck:true,turn:1,assist:true,progressiveTurn:true})
   input.up('ArrowRight')
   input.clear(true)
   assert.deepEqual(input.sample(true,idle),{...idle,tuck:true,assist:true})
@@ -127,7 +163,7 @@ test('returning from a photo preserves held keys but not a released edge, jump o
 
 test('pause and photo can nest without losing a brake or reviving released keys',()=>{
   for(const [brake,tuck,direction,back] of [
-    ['KeyS','KeyW','KeyA','ShiftLeft'],['ArrowDown','ArrowUp','ArrowLeft','ShiftRight']
+    ['KeyS','KeyW','KeyA','KeyB'],['ArrowDown','ArrowUp','ArrowLeft','KeyB']
   ]){
     const input=controls()
     for(const code of [brake,tuck,direction,back,'Space'])input.down(code)
@@ -142,9 +178,30 @@ test('pause and photo can nest without losing a brake or reviving released keys'
     input.clear(true) // resume
     assert.deepEqual(input.sample(true,idle),{...idle,assist:true,brake:true,turn:-1})
     input.up(brake)
-    assert.deepEqual(input.sample(true,idle),{...idle,assist:true,turn:-1})
+    assert.deepEqual(input.sample(true,idle),{...idle,assist:true,turn:-1,progressiveTurn:true})
     input.clear() // focus loss or restart
     input.clear(true)
     assert.deepEqual(input.sample(true,idle),{...idle,assist:true})
   }
+})
+
+test('either Shift holds sprint independently of the tuck, landing tap and rear pressure',()=>{
+  const input=controls(),read=()=>input.sample(true,idle)
+  for(const key of ['ShiftLeft','ShiftRight']){
+    input.down(key)
+    assert.deepEqual(read(),{...idle,sprint:true,assist:true})
+    input.down(key==='ShiftLeft'?'ShiftRight':'ShiftLeft')
+    input.up(key)
+    input.clear(true)
+    assert.equal(read().sprint,true)
+    input.down('KeyW')
+    assert.equal(read().tuck,true)
+    input.up('KeyW')
+    assert.deepEqual(read(),{...idle,sprint:true,assist:true})
+    input.down('KeyB')
+    assert.equal(read().back,true)
+    input.clear()
+    assert.deepEqual(read(),{...idle,assist:true})
+  }
+  assert.equal(input.sample(true,{...idle,back:true}).back,true)
 })

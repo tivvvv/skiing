@@ -5,17 +5,17 @@ import {lodgeSites} from '../src/lodges.js'
 import {lodgeBoundary} from '../src/obstacles.js'
 import {course,createRun} from '../src/world.js'
 import {createReplay} from '../src/replay.js'
-import {adjustLens,compose,expose,exportRatio,viewpoint} from '../src/lens.js'
+import {adjustLens,compose,expose,panShot,viewpoint} from '../src/lens.js'
 
 const focus=p=>new Vector3(p.x,p.y-p.sink+.79,-p.s)
 
 test('all six photo presets keep the rider in frame and the eye above the snow',()=>{
   const camera=new PerspectiveCamera(42,1,.12,35000)
-  for(let index=0;index<4;index++){
+  for(const index of [0,1])for(const sink of [0,.23]){
     const world=course(index)
     for(let s=0;s<world.length;s+=36){
       const x=world.center(s)+7*Math.sin(s/100),carve=Math.cos(s/61)
-      const p={s,x,y:world.height(x,s),sink:index===3?.23:0,carve,yaw:.67*carve}
+      const p={s,x,y:world.height(x,s),sink,carve,yaw:.67*carve}
       for(let i=0;i<6;i++)for(const [w,h] of [[1600,900],[390,844]]){
         const view=viewpoint(i,p)
         const d=compose(camera,world,p,view,w,h)
@@ -32,7 +32,7 @@ test('all six photo presets keep the rider in frame and the eye above the snow',
 
 test('the aerial shot holds an S turn in frame, independent of seek order or the current edge',()=>{
   const camera=new PerspectiveCamera(42,1,.12,35000)
-  const replay=createReplay(),world=course(3)
+  const replay=createReplay(),world=course(0)
   for(let j=0;j<=480;j++){
     const t=j/60,s=530+t*25,x=7*Math.sin(2.3*t)
     replay.record(t,{x,s,y:world.height(x,s),yaw:.58*Math.cos(2.3*t),carve:Math.sin(2.3*t),sink:.15},1,t)
@@ -86,7 +86,7 @@ test('aerial zoom has a separate range and a short recording can start at the fo
 
 test('a distant low aerial lens clears the forest canopy when crossing an uphill ridge',()=>{
   const camera=new PerspectiveCamera()
-  for(let i=0;i<3;i++){
+  for(const i of [0,1]){
     const world=course(i)
     for(const s of [325,745,1120]){
       const x=world.center(s),p={s,x,y:world.height(x,s),sink:.06}
@@ -139,29 +139,75 @@ test('aperture shifts preserve the off-axis focal plane, blur distance and resto
   assert.ok(camera.projectionMatrix.equals(projection))
 })
 
-test('export retains viewport proportions under the pixel budget and hardware dimension limit',()=>{
-  assert.equal(exportRatio(1920,1080,false,8192),2)
-  assert.equal(exportRatio(390,844,true,4096),2560/844)
-  for(const mobile of [true,false])for(const limit of [2048,8192]){
-    for(const [w,h] of [[450,840],[320,320],[1920,3840],[7680,4320]]){
-      const r=exportRatio(w,h,mobile,limit),width=Math.floor(w*r),height=Math.floor(h*r)
-      assert.ok(Math.max(width,height)<=Math.min(limit,mobile?2560:3840))
-      assert.ok(width*height<=(mobile?3686400:8294400))
-      assert.ok(Math.abs((width/height)/(w/h)-1)<.001)
+test('tracking keeps the collar fixed while terrain moves in a bounded exposure on every lens',()=>{
+  const camera=new PerspectiveCamera(),world=course(0),replay=createReplay()
+  for(let i=0;i<=600;i++){
+    const t=i/60,s=t*32,x=3*Math.sin(t),y=world.height(x,s)
+    replay.record(t,{s,x,y,sink:.15,yaw:.08,carve:.4,speed:32,flip:9*t,spin:7*t},1,t)
+  }
+  const track=(p,target)=>target.set(p.x+.42*Math.sin(p.spin),p.y+.59*Math.cos(p.flip),-p.s+.51*Math.sin(p.flip))
+  for(const t of [replay.start,5.22,replay.end])for(const portrait of [true,false]){
+    const pose=replay.sample(t)
+    for(let i=0;i<6;i++){
+      const d=compose(camera,world,pose,viewpoint(i,pose,replay,world),1280,720)
+      const lens=camera.position.clone(),projection=camera.projectionMatrix.clone()
+      camera.updateMatrixWorld()
+      const collar=track(pose,new Vector3()).project(camera)
+      let last=-1,first,travel=0
+      const point=focus(pose).add(new Vector3(0,-2,0))
+      const frame={replay,portrait,pose,track}
+      panShot(camera,d,16,(sample,p)=>{
+        assert.ok(p.at>last&&p.at>=replay.start&&p.at<=replay.end)
+        assert.ok(Math.abs(p.at-pose.at)<=.012)
+        last=p.at
+        camera.updateMatrixWorld()
+        const lock=track(p,new Vector3()).project(camera)
+        assert.ok(collar.distanceTo(lock)<1e-9)
+        const uv=point.clone().project(camera)
+        if(!sample)first=uv
+        travel+=uv.distanceTo(first)
+      },frame)
+      assert.ok(travel>.001)
+      assert.throws(()=>panShot(camera,d,16,()=>{throw Error('Abort')},frame),/Abort/)
+      assert.ok(camera.position.equals(lens)&&camera.projectionMatrix.equals(projection))
     }
   }
+  assert.equal(replay.frames.length,601)
+})
+
+test('the shutter speeds up on a spin and ignores a wrap or a displacement on collision',()=>{
+  const camera=new PerspectiveCamera()
+  const pose={x:0,s:0,y:0,sink:0,yaw:0,speed:32,at:.5}
+  const d=compose(camera,{height:()=>0},pose,viewpoint(0,pose),1280,720)
+  function run(angle,hit=false){
+    const replay={start:0,end:1,sample(at){
+      const t=at-pose.at
+      return {...pose,at,x:hit&&t>0?2:0,s:32*t,spin:angle(t)}
+    }}
+    const times=[]
+    const track=(p,target)=>target.copy(focus(p))
+    panShot(camera,d,32,(i,p)=>{
+      assert.equal(p.x,0)
+      times.push(p.at)
+    },{replay,pose,track})
+    return times
+  }
+  const straight=run(()=>0)
+  assert.deepEqual(run(t=>t<0?Math.PI*2:0),straight)
+  assert.ok(run(t=>12*t)[0]>straight[0])
+  assert.equal(run(()=>0,true).at(-1),pose.at)
 })
 
 test('photo orbits lift over a porch, keep the rider in focus and revisit the same frame',()=>{
-  const camera=new PerspectiveCamera(),world=course(1)
+  const camera=new PerspectiveCamera(),world=course(0)
   world.lodges=lodgeSites(world).map(({x,s})=>lodgeBoundary(x,s,world.height(x,s)))
   const run=createRun(world,world.lodges),{p}=run,replay=createReplay()
   Object.assign(p,{idle:false,speed:4})
-  for(let i=0;i<23*120;i++){
-    run.step(1/120,{tuck:true,assist:true,turn:i>=17.3*120&&i<18.8*120?1:0})
+  for(let i=0;i<29*120;i++){
+    run.step(1/120,{tuck:true,assist:true,turn:i>=21.15*120&&i<22.70*120?1:0})
     if(i%2)replay.record(p.time,p,1,p.time)
   }
-  const pose=replay.sample(20.42)
+  const pose=replay.sample(26.14)
   assert.ok(pose.hit>0)
   const house=world.lodges[0],dir=new Vector3(),eye=camera.position
   for(let i=0;i<6;i++){
@@ -184,12 +230,34 @@ test('photo orbits lift over a porch, keep the rider in focus and revisit the sa
       const saved=camera.matrixWorld.clone()
       let last
       for(let j=-60;j<=96;j++){
-        render(replay.sample(20.3+j/60))
+        render(replay.sample(26.02+j/60))
         if(last)assert.ok(last.angleTo(camera.quaternion)<.11)
         last=camera.quaternion.clone()
       }
       render(pose)
       assert.ok(saved.equals(camera.matrixWorld))
+    }
+  }
+})
+
+test('the aerial finish stays uphill of the racer for the whole replay, even in portrait',()=>{
+  const camera=new PerspectiveCamera(42,1,.12,35000)
+  for(const index of [0,1]){
+    const replay=createReplay(),world=course(index)
+    for(let i=0;i<=240;i++){
+      const t=i/30,s=world.length-32*(8-t),x=world.center(s)
+      replay.record(t,{x,s,y:world.height(x,s),yaw:0,sink:0},1,t)
+    }
+    const view=viewpoint(5,replay.sample(0),replay,world)
+    for(const [w,h] of [[1280,720],[390,844]]){
+      for(let i=0;i<=120;i++){
+        const p=replay.sample(i/15)
+        compose(camera,world,p,view,w,h)
+        camera.updateMatrixWorld()
+        assert.ok(camera.position.z>-p.s+8)
+        const uv=focus(p).project(camera)
+        assert.ok(Math.abs(uv.x)<.55&&Math.abs(uv.y)<.55)
+      }
     }
   }
 })

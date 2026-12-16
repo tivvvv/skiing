@@ -1,13 +1,15 @@
+import {BACKFLIP,FRONTFLIP,LEFT_SPIN,RIGHT_SPIN,GRAB} from './stunts.js'
+
 // Bits follow the standard Gamepad button indices.
 const A=1<<0,B=1<<1,X=1<<2,Y=1<<3,LB=1<<4,RB=1<<5,LT=1<<6,RT=1<<7
-const MENU=1<<9,R3=1<<11,UP=1<<12,DOWN=1<<13,LEFT=1<<14,RIGHT=1<<15
+const MENU=1<<9,L3=1<<10,R3=1<<11,UP=1<<12,DOWN=1<<13,LEFT=1<<14,RIGHT=1<<15
 const actions={
   menu:[[A,'start'],[X,'equipment']],
   run:[[MENU,'pause'],[X,'recover'],[Y,'camera'],[B,'clean'],[RB,'photo']],
   pause:[[A|MENU,'resume'],[B,'home'],[X,'again'],[RB,'photo']],
-  photo:[[B|MENU|RB,'exitPhoto'],[Y,'angle'],[X,'clean'],[A,'capture'],[LB,'play'],[R3,'rate']],
+  photo:[[B|MENU|RB,'exitPhoto'],[Y,'angle'],[X,'clean'],[A,'capture'],[LB,'play'],[R3,'rate'],[L3,'highlight']],
   settings:[[A|B|MENU,'home']],
-  finish:[[A,'again'],[B,'home'],[RB,'photo']]
+  finish:[[A,'again'],[B,'home'],[RB,'photo'],[Y,'saveFinish']]
 }
 function buttons(pad){
   let bits=0
@@ -52,6 +54,16 @@ export function createGamepad(){
       const digital=(held&RIGHT?1:0)-(held&LEFT?1:0)
       const x=(held&(LEFT|RIGHT))?digital:pad.axes?.[0]||0
       const turn=steer(x)
+      // A deliberate flick fires once, even if a photo scrub or a menu
+      // transition keeps the stick away from its centre.
+      const rx=pad.axes?.[2]||0,ry=pad.axes?.[3]||0
+      const strength=Math.hypot(rx,ry)
+      let trick=0
+      if(strength<.32)state.flick=false
+      else if(strength>.72&&!state.flick){
+        state.flick=true
+        trick=Math.abs(rx)>Math.abs(ry)?(rx>0?RIGHT_SPIN:LEFT_SPIN):(ry>0?BACKFLIP:FRONTFLIP)
+      }
       if(!state.ready){
         state.ready=!held&&!turn
         continue
@@ -81,7 +93,9 @@ export function createGamepad(){
         input.brake=!!(held&LT)
         input.back=!!(held&LB)
         input.jump=!!(down&A)
-        if(turn||input.tuck||input.brake||input.back||input.jump||input.action)driver=state
+        if(down&R3)trick|=GRAB
+        if(trick)input.tricks=trick
+        if(trick||turn||input.tuck||input.brake||input.back||input.jump||input.action)driver=state
       }else if(['start','resume','again'].includes(input.action))driver=state
     }
     // Losing a spare controller must not interrupt a keyboard run.

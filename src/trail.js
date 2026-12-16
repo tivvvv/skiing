@@ -72,7 +72,7 @@ export function trailArchive(field,size,ppm){
   const glsl=`
     uniform highp sampler2DArray archive;
     uniform vec2 archiveBounds;
-    float trailLevel(vec3 uv,vec2 shift){
+    float trailLevel(highp sampler2DArray archive,vec3 uv,vec2 shift){
       vec2 scale=vec2(${scale}.)/vec2(${width}.,${height}.);
       return 2.*(texture(archive,uv+vec3(shift*scale,0.)).r-128./255.);
     }
@@ -83,7 +83,8 @@ export function trailArchive(field,size,ppm){
       float hollow=max(0.,curvature.x+curvature.y);
       return .202*smoothstep(.018,.174,hollow)*(1.-smoothstep(.17,.36,-level));
     }
-    void oldTrack(vec2 q,vec3 L,vec3 skiN,float age,float blend,
+    void oldTrack(highp sampler2DArray archive,vec2 archiveBounds,
+                  vec2 q,vec3 L,vec3 skiN,float age,float blend,
                   vec2 dx,vec2 dy,inout vec3 N,
                   inout float depth,inout float rim,inout float shade,inout float hollow){
       float reach=(1.-smoothstep(158.,230.,age))*blend;
@@ -106,8 +107,8 @@ export function trailArchive(field,size,ppm){
       float scale=min(1.29,.68/max(.001,span));
       vec2 u=(.125*dx+.375*dy)*scale;
       vec2 v=(.125*dy-.375*dx)*scale;
-      float h=trailLevel(uv,vec2(0.));
-      vec4 tap=vec4(trailLevel(uv,-u),trailLevel(uv,u),trailLevel(uv,-v),trailLevel(uv,v));
+      float h=trailLevel(archive,uv,vec2(0.));
+      vec4 tap=vec4(trailLevel(archive,uv,-u),trailLevel(archive,uv,u),trailLevel(archive,uv,-v),trailLevel(archive,uv,v));
       float floorHeight=dot(min(tap,vec4(0.)),vec4(.21))+.16*min(h,0.);
       float bank=dot(max(tap,vec4(0.)),vec4(.21))+.16*max(h,0.);
       if(span>.072){
@@ -118,18 +119,18 @@ export function trailArchive(field,size,ppm){
         vec2 b=(.633*dy-.245*dx)*limit;
         vec2 c=(.483*dx-.469*dy)*limit;
         vec2 e=(.483*dy+.469*dx)*limit;
-        vec4 p=vec4(trailLevel(uv,-a),trailLevel(uv,a),trailLevel(uv,-b),trailLevel(uv,b));
-        vec4 r=vec4(trailLevel(uv,-c),trailLevel(uv,c),trailLevel(uv,-e),trailLevel(uv,e));
+        vec4 p=vec4(trailLevel(archive,uv,-a),trailLevel(archive,uv,a),trailLevel(archive,uv,-b),trailLevel(archive,uv,b));
+        vec4 r=vec4(trailLevel(archive,uv,-c),trailLevel(archive,uv,c),trailLevel(archive,uv,-e),trailLevel(archive,uv,e));
         float weight=.49*smoothstep(.072,.157,span);
         floorHeight=mix(floorHeight,dot(min(p,vec4(0.))+min(r,vec4(0.)),vec4(.125)),weight);
         bank=mix(bank,dot(max(p,vec4(0.))+max(r,vec4(0.)),vec4(.125)),weight);
       }
       if(bank-floorHeight<.002)return;
       vec2 d=vec2(.054+.041*blur,0.);
-      vec2 positive=vec2(trailLevel(uv,d),trailLevel(uv,d.yx));
-      vec2 negative=vec2(trailLevel(uv,-d),trailLevel(uv,-d.yx));
+      vec2 positive=vec2(trailLevel(archive,uv,d),trailLevel(archive,uv,d.yx));
+      vec2 negative=vec2(trailLevel(archive,uv,-d),trailLevel(archive,uv,-d.yx));
       vec2 grad=positive-negative;
-      float wall=trailLevel(uv,vec2(L.x,-L.z)*.11)-h;
+      float wall=trailLevel(archive,uv,vec2(L.x,-L.z)*.11)-h;
       float rise=.64*max(0.,dot(skiN,L))/max(.34,skiN.y);
       float relief=reach*(1.-.991*blur);
       N=normalize(N+vec3(-grad.x,0.,grad.y)*(relief*1.78/(1.+1.81*length(grad))));

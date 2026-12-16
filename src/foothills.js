@@ -1,4 +1,17 @@
-import {strata} from './basin.js'
+// Stable noise in ground coordinates, independent of mesh resolution.
+const lattice=new Float32Array(4096)
+for(let i=0,seed=2670;i<lattice.length;i++){
+  seed=(1664525*seed+1013904223)>>>0
+  lattice[i]=seed/2147483648-1
+}
+function strata(x,y){
+  const i=Math.floor(x),j=Math.floor(y)
+  const a=(j&63)*64,b=((j+1)&63)*64,l=i&63,r=(i+1)&63
+  x-=i;y-=j;x*=x*(3-2*x);y*=y*(3-2*y)
+  const lo=lattice[a+l]*(1-x)+lattice[a+r]*x
+  const hi=lattice[b+l]*(1-x)+lattice[b+r]*x
+  return lo+(hi-lo)*y
+}
 
 const {abs,max,min}=Math
 function fade(x){
@@ -90,7 +103,7 @@ function wall(x,s,side,margin,sample){
 
 export function flanks(index,x,s,u,margin,sample){
   if(sample)sample.ice=0
-  if(margin<=28||index===1)return 0
+  if(margin<=28)return 0
   const side=u<0?-1:1
   if(index===0)return saddle(x,s,side,margin)
   return wall(x,s,side,margin,sample)

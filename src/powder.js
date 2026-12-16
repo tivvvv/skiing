@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import {createSkiSound} from './sound.js'
 import {beamGLSL,createBeam} from './headlamp.js'
+import {random,smooth} from './world.js'
 
 const clamp = x => Math.min(1, Math.max(0, x))
 const lerp = (a, b, t) => a + (b - a) * t
@@ -139,7 +140,11 @@ function sprayHistory(fields,count){
   return {record,read,reset(){written=0}}
 }
 
-export function spray(group,world) {
+export function spray(group,world,rival=false,emitter={value:1}) {
+  // Keep births independent of the other skier and any terrain meshes
+  // allocated while scrubbing. Only live emissions advance this stream.
+  const seed=world.seed^(rival?0x8967ad:0xe215b3)
+  let rand=random(seed)
   const count=2048
   const geo=new THREE.InstancedBufferGeometry()
   geo.instanceCount=0
@@ -155,6 +160,8 @@ export function spray(group,world) {
   const history=sprayHistory(fields,count)
   const now={value:0},sun={value:new THREE.Vector3(-.7,.6,-.4)}
   const skier={value:new THREE.Vector3()}
+  const chaser={value:new THREE.Vector4(0,0,0,0)},heading={value:new THREE.Vector4()}
+  const pace={value:0}
   const shade={value:new THREE.Color()},light={value:new THREE.Color()}
   const scatter={value:new THREE.Vector4()}
   const drift={value:new THREE.Vector3(1.12,0,.23)}
@@ -164,13 +171,15 @@ export function spray(group,world) {
   const mat=new THREE.ShaderMaterial({
     transparent:true,depthWrite:false,
     defines:lamps?{LAMPLIGHT:1}:{},
-    uniforms:{now,sun,shade,light,scatter,skier,drift,lights,lamplight:{value:lamps},cloud:{value:cloudAtlas()},
+    uniforms:{now,sun,shade,light,scatter,skier,chaser,heading,pace,emitter,drift,lights,
+      lamplight:{value:lamps},cloud:{value:cloudAtlas()},
       ...(group.parent?.userData.beam??createBeam())},
     vertexShader:`
       attribute vec4 origin,flow,params;
       attribute vec2 slopes;
-      uniform float now;
+      uniform float now,pace,emitter;
       uniform vec3 sun,skier,drift;
+      uniform vec4 chaser,heading;
       ${beamGLSL}
       #ifdef LAMPLIGHT
         uniform bool lights;
@@ -230,6 +239,36 @@ export function spray(group,world) {
           pos.xz+=roll;
           pos.y+=r*cos(phase)-dot(roll,up.xz)+wave*.39*(1.-cos(rollAngle));
         }
+        // Air and loose crystals part around the following rider. Use
+        // the actual clump after drag, crosswind and curl, so an old
+        // landing can wash over the boots well after the leader turns.
+        float split=0.,eddy=0.,visor=0.;
+        vec3 relative=vec3(0.);
+        if(chaser.w>0.&&!bow&&!lip){
+          vec2 right=heading.yx,forward=vec2(heading.x,-heading.y);
+          vec3 gap=pos-chaser.xyz;
+          float h=dot(gap,up);
+          float aft=-dot(gap.xz,forward);
+          float lateral=dot(gap.xz,right)-heading.z*clamp(h,0.,1.);
+          float width=(plume?.69+.65*params.x:.55);
+          float reach=chaser.w*smoothstep(.04,.13,a)*(1.-smoothstep(.18,width,abs(lateral)));
+          reach*=smoothstep(-.1,.09,h)*(1.-smoothstep(heading.w,heading.w+.3,h));
+          // The two shoulders of the wake turn out, then roll back in.
+          float wave=smoothstep(-.79,1.82,aft)*(1.-smoothstep(1.82,7.6,aft));
+          float side=lateral+.054*params.z;
+          split=reach*wave;
+          eddy=split*side*inversesqrt(.018+side*side);
+          vec2 push=right*eddy*(.85+.16*sin(aft+params.z))+forward*split*.35;
+          pos.xz+=push;
+          pos.y+=split*(.32+.19*cos(1.46*aft+params.z))-dot(push,up.xz);
+          if(ice||grit){
+            vec3 eye=cameraPosition-chaser.xyz;
+            eye.y-=heading.w;
+            visor=pace>0.?chaser.w*(1.-smoothstep(.82,1.47,length(eye))):0.;
+            relative.xz=forward*(visor*pace);
+            relative.y=-dot(relative.xz,up.xz);
+          }
+        }
         vec4 mv=modelViewMatrix*vec4(pos,1.);
         if(mv.z>-.32){ gl_Position=vec4(2.,2.,2.,1.); return; }
         #ifdef LAMPLIGHT
@@ -243,7 +282,15 @@ export function spray(group,world) {
         #endif
         float contact=1.-smoothstep(.012,.146,a);
         float fade=bow?smoothstep(.32,.96,-mv.z):smoothstep(1.05,3.15,-mv.z);
+        if(visor>0.){
+          float outer=smoothstep(.08,.43,length(mv.xy)/-mv.z);
+          fade=mix(fade,smoothstep(.47,1.7,-mv.z),visor*outer);
+          relative*=1.-smoothstep(1.5,4.,-mv.z);
+        }
         fade*=1.-smoothstep(mist ? .24 : .12,1.,k);
+        // The emitter may fade in front of the lens. Snow already
+        // separated from the skis stays suspended in the same place.
+        fade*=mix(emitter,1.,smoothstep(.061,.25,a));
         if(mist)fade*=smoothstep(.008,.158,a);
         if(churn)fade*=mix(1.,smoothstep(0.,.024,a),push);
         if(lip)fade*=.34+.66*smoothstep(0.,.014,a);
@@ -267,10 +314,23 @@ export function spray(group,world) {
           front*=1.-max(push*smoothstep(.16,.51,-delta.y),flecks*smoothstep(.45,.72,-delta.y));
           fade*=1.-.983*front*(1.-smoothstep(.49,1.39,d));
         }
-        float angle=params.z*(.45+a*1.35);
+        if(chaser.w>0.&&plume){
+          // Thin the part of the cloud between the lens and the
+          // following jacket. Leave the low sheet over the skis.
+          vec3 chest=chaser.xyz+vec3(heading.z*heading.y,heading.w*.72,heading.z*heading.x);
+          vec3 body=(viewMatrix*vec4(chest,1.)).xyz;
+          if(body.z< -1.6&&mv.z>body.z-.6){
+            float scale=mv.z/body.z;
+            vec2 delta=mv.xy-scale*body.xy;
+            float gap=length(delta*vec2(1.,.8))-.52*params.x*sqrt(k);
+            float front=smoothstep(-.6,.16,mv.z-body.z)*smoothstep(1.6,2.2,-body.z);
+            fade*=1.-.78*chaser.w*front*(1.-smoothstep(.12,.64,gap/max(.4,scale)));
+          }
+        }
+        float angle=params.z*(.45+a*1.35)+eddy*1.54;
         vec2 size=params.x*vec2(.33+1.45*sqrt(k));
         if(ice||grit){
-          vec3 motion=mat3(viewMatrix)*(flow.xyz*v-vec3(0.,9.81*flight,0.));
+          vec3 motion=mat3(viewMatrix)*(flow.xyz*v-vec3(0.,9.81*flight,0.)-relative);
           vec2 slope=motion.xy-motion.z*mv.xy/mv.z;
           angle=atan(slope.y,slope.x);
           if(grit){
@@ -281,7 +341,9 @@ export function spray(group,world) {
             angle+=params.z*.24;
           }else{
             float trail=bow?min(.021,length(slope)*.0015):min(.057,length(slope)*.0036);
-            size=vec2(.75*params.x+trail,.70*params.x);
+            float chip=min(params.x,-mv.z*.012);
+            size=mix(vec2(.75*params.x+trail,.70*params.x),
+              vec2(.75*chip+min(trail,-mv.z*.035),.70*chip),visor);
           }
         }else{
           if(lip)size*=1.16-.29*k;
@@ -305,6 +367,7 @@ export function spray(group,world) {
           offset+=along*dot(offset,along)*stretch;
           offset-=slope*dot(offset,slope)*(.32/dot(up,up));
         }else if(plume){
+          offset*=1.+.24*split;
           vec2 tangent=vec2(slope.y,-slope.x);
           float norm=dot(up,up);
           offset+=tangent*dot(offset,tangent)*((.36*contact+.3*low)/norm);
@@ -398,6 +461,7 @@ export function spray(group,world) {
   mesh.visible=false
   group.add(mesh)
   let head=0, fraction=0, front=0, edgeFraction=0, prev=null, expires=0, left=false
+  let lastCollision
   const compact=globalThis.matchMedia?.('(pointer:coarse)').matches
   const chips=[0,0]
   // A set basket releases one low puff and a few grains. A dragging
@@ -452,7 +516,7 @@ export function spray(group,world) {
     }
   }
   let live=null
-  const vectors={sun,skier,shade,light,scatter,drift}
+  const vectors={sun,skier,shade,light,scatter,drift,chaser,heading}
   function display(t){
     if(t===now.value)return
     mesh.visible=history.read(t,geo)
@@ -465,7 +529,7 @@ export function spray(group,world) {
   }
   function seek(p,t,wind){
     if(!live){
-      live={time:now.value,night:lights.value,visible:mesh.visible}
+      live={time:now.value,night:lights.value,visible:mesh.visible,pace:pace.value}
       for(const name in vectors)live[name]=vectors[name].value.clone()
     }
     display(t)
@@ -476,7 +540,7 @@ export function spray(group,world) {
     // The live pool itself is the newest window of the log.
     display(live.time)
     for(const name in vectors)vectors[name].value.copy(live[name])
-    now.value=live.time;lights.value=live.night
+    now.value=live.time;lights.value=live.night;pace.value=live.pace
     mesh.visible=live.visible
     live=null
   }
@@ -484,6 +548,11 @@ export function spray(group,world) {
     if(live)resume()
     illuminate(p,t,wind)
     mesh.visible=t<expires
+    // An obstacle can interrupt the previous landing while its pressure
+    // is still decaying. Emit the impulse even if the total load fell.
+    const blow=p.collision!==lastCollision?p.collision:null
+    lastCollision=p.collision
+    if(blow)impact=blow.strength
     const tips=!p.board&&p.load>0?p.poleContacts:null
     const moving=p.speed>=.62||impact>0
     if(p.idle || p.air>.015 || (!impact&&p.load<=0) || (!moving&&!tips?.some(tip=>tip.hit))){
@@ -512,7 +581,9 @@ export function spray(group,world) {
     const crumble=clamp((13-p.speed)/8)*clamp(p.speed*.4)*depth
     // Keep emissions equally spaced in the snow even on slow frames.
     const rate=(compact ? .72 : 1)*(14+27*power)*(.38+.62*load)
-    if(moving)fraction+=rate*p.speed*dt+impact*129
+    if(moving)fraction+=rate*p.speed*dt
+    const wake=Math.floor(fraction)
+    if(moving)fraction+=impact*129
     const n=Math.floor(fraction)
     fraction-=n
     const dx=world.height(p.x+.5,p.s)-world.height(p.x-.5,p.s)
@@ -523,8 +594,14 @@ export function spray(group,world) {
     const brushed=depth*(.236+.14*shear)+.073*shear+.09*landing
     const stance=.185+.145*p.brake-.034*p.tuck+.012*abs(p.carve)
     for(let i=0;i<n;i++){
-      const u=(i+rand())/n, age=(1-u)*dt
-      const yaw=lerp(last.yaw,p.yaw,u),angle=lerp(last.boardYaw,p.boardYaw,u)
+      // Do not put chips from a strike into an earlier replay frame.
+      // The spray leaves along the incoming edge, before deflection.
+      const struck=blow&&i>=wake
+      let u=(i+rand())/n
+      if(struck&&dt>0)u=Math.max(u,1-clamp((p.time-blow.at)/dt))
+      const age=(1-u)*dt
+      const yaw=struck?blow.yaw:lerp(last.yaw,p.yaw,u)
+      const angle=struck?blow.yaw+blow.slip:lerp(last.boardYaw,p.boardYaw,u)
       const sx=sin(yaw),sz=cos(yaw),ax=sin(angle),az=cos(angle)
       // params.w packs class and tile. Negative values are ice shards,
       // then sets of four tiles for core, bow, mist, grains and edge.
@@ -536,7 +613,8 @@ export function spray(group,world) {
       if(lip)edgeFraction--
       const grit=!ice&&type<.5,mist=type>=.5&&type<.676
       left=!left
-      const dir=rand()<bias*(lip ? .39 : 1) ? -Math.sign(side) : left ? -1 : 1
+      const dir=struck ? (rand()<.73?blow.side:-blow.side)
+        : rand()<bias*(lip ? .39 : 1) ? -Math.sign(side) : left ? -1 : 1
       const force=power*(dir*side>0 ? inside : 1)
       const back=lip ? -.36+.91*rand()+.18*rand() : .51+rand()*.22-rand()*(skid*.86+.89*landing)
       const off=dir*(p.board ? .128 : lip ? stance+back*.25*p.brake+.051 : .21+.32*p.brake)
@@ -657,9 +735,58 @@ export function spray(group,world) {
     }
     prev=moving?{x:p.x,y:p.y,s:p.s,yaw:p.yaw,boardYaw:p.boardYaw,carve:p.carve}:null
   }
-  return {update,seek,resume,reset(){
+  function follow(p,leader){
+    if(!p||p.idle||leader.idle){
+      chaser.value.w=pace.value=0
+      return
+    }
+    // Both wakes part, but only the player can carry the helmet camera.
+    pace.value=rival?p.speed:0
+    const distance=leader.s-p.s
+    const near=smooth((distance+5)/4)*smooth((47-distance)/10)*smooth((31-abs(p.x-leader.x))/8)
+    const strength=near*smooth((p.speed-4)/20)
+    chaser.value.set(p.x,p.y-p.sink,-p.s,strength)
+    heading.value.set(sin(p.yaw),cos(p.yaw),.48*p.carve,1.52-.25*p.tuck)
+  }
+  // Only the hard chips patter against the suit. Sample the ballistic
+  // stream before deflection. A short window along the direction of
+  // travel gives a continuous pressure even between two render ticks.
+  function wash(){
+    const rider=chaser.value
+    if(!rider.w||!mesh.visible)return 0
+    const {x:sx,y:sz,z:lean,w:height}=heading.value
+    const o=origins.array,v=flow.array,k=params.array,h=slopes.array
+    let weight=0
+    for(let j=0;j<geo.instanceCount;j++){
+      const i=j*4
+      if(k[i+3]!==-1)continue
+      const t=now.value-o[i+3],life=v[i+3]
+      if(t<.04||t>=life)continue
+      const flight=(1-Math.exp(-1.25*t))/1.25
+      const z=o[i+2]+v[i+2]*flight-rider.z
+      if(abs(z)>2)continue
+      const x=o[i]+v[i]*flight-rider.x
+      const along=x*sx-z*sz
+      if(abs(along)>1.26||abs(x)>2)continue
+      const dx=h[j*2],ds=h[j*2+1]
+      const rise=(v[i+1]-dx*v[i]+ds*v[i+2])*flight-9.81*(t-flight)/1.25
+      if(rise<-.04)continue
+      const y=o[i+1]-rider.y+rise-dx*(o[i]-rider.x)+ds*(o[i+2]-rider.z)
+      if(y<0||y>height)continue
+      const side=x*sz+z*sx-lean*Math.min(1,y)
+      const area=1-(side/.53)**2-(along/1.26)**2
+      if(area<=0)continue
+      weight+=area*smooth((t-.04)/.09)*smooth((1-t/life)/.88)*k[i]
+    }
+    return rider.w*weight/(weight+(compact?.054:.075))
+  }
+  return {update,seek,resume,follow,wash,uniforms:mat.uniforms,reset(){
     resume()
+    chaser.value.w=0
     history.reset()
+    lastCollision=undefined
+    rand=random(seed)
+    left=false
     chips[0]=chips[1]=0
     for(const f of fields){f.clearUpdateRanges();f.array.fill(0)}
     prev=null; fraction=front=edgeFraction=head=expires=geo.instanceCount=0; mesh.visible=false
@@ -668,42 +795,37 @@ export function spray(group,world) {
 
 // Glints suspended in the air around the camera. Their positions wrap in
 // world space and their exposure streak follows the direction of travel.
-export function crystals(group,world){
+export function crystals(group){
   const geo=new THREE.BufferGeometry()
-  // Negative y marks fine grains skimming the snow in the same draw call.
-  const count=588+(world.freeride ? 540 : 0)
+  const count=588
   const positions=Float32Array.from({length:count*3},()=>rand()*22)
-  for(let i=588;i<count;i++)positions[i*3+1]*=-1
   geo.setAttribute('position',new THREE.BufferAttribute(positions,3))
   const now={value:0},travel={value:new THREE.Vector3()},res={value:800}
-  const rush={value:0},flow={value:0},floorPlane={value:new THREE.Vector3()}
+  const rush={value:0},flow={value:0}
   const tint={value:new THREE.Color()}
   const mesh=new THREE.Points(geo,new THREE.ShaderMaterial({
-    transparent:true,depthWrite:false,uniforms:{now,travel,res,tint,flow,rush,floorPlane,
+    transparent:true,depthWrite:false,uniforms:{now,travel,res,tint,flow,rush,
       ...(group.parent?.userData.beam??createBeam())},
     vertexShader:`
       uniform float now,res,flow,rush;
-      uniform vec3 travel,floorPlane;
+      uniform vec3 travel;
       ${beamGLSL}
       varying vec2 direction;
       varying float alpha,stretch,beam;
       void main(){
         float seed=fract(position.x*98.);
-        bool low=position.y<0.;
-        vec3 wind=vec3(1.,0.,.18)*(low ? 3.4+seed*2.6 : .6+seed);
+        vec3 wind=vec3(1.,0.,.18)*(.6+seed);
         vec3 drift=wind*flow+vec3(.26*sin(position.y+now),-(.22+.25*seed)*now,0.);
         vec3 delta=mod(position+drift-cameraPosition+11.,22.)-11.;
-        if(low){
-          float hop=.23+.15*sin(position.y*2.+flow*3.);
-          delta.y=floorPlane.y+dot(floorPlane.xz,delta.xz)+hop+.002*position.y*position.y;
-        }
         // On a long boom the lens can be farther from the beam than
         // the entire particle field. Reuse a fraction of its crystals
-        // around the headlamp. The lattice stays fixed in world space.
-        bool ahead=lampAxis.w>0.&&!low&&fract(seed*13.1)<.54;
+        // around both headlamps. The lattice stays fixed in world space.
+        float band=fract(seed*13.1);
+        bool ahead=lampAxis.w>0.&&band<.54;
         float fade=1.-smoothstep(6.,11.,length(delta));
         if(ahead){
           vec3 center=lampOrigin+lampAxis.xyz*6.;
+          if(band>.36&&rivalAxis.w>0.)center=rivalOrigin+rivalAxis.xyz*6.;
           // Scale the full 22 m cell before wrapping to keep density even.
           vec3 local=mod(.4*position+drift-center+4.4,8.8)-4.4;
           fade=1.-smoothstep(3.2,4.4,length(local));
@@ -726,7 +848,7 @@ export function crystals(group,world){
         float edge=projectionMatrix[0][0]*abs(mv.x)/depth;
         float streak=ahead?0.:rush*smoothstep(.31,.86,edge)*smoothstep(4.,19.,velocity);
         alpha=min(shine+streak*(.19+.20*seed),1.)*fade*smoothstep(.75,2.7,depth);
-        stretch=1.+min(velocity*(low ? .095 : .054),1.8)+streak*(2.26+1.96*seed);
+        stretch=1.+min(velocity*.054,1.8)+streak*(2.26+1.96*seed);
         float size=.007+.008*seed+.009*glint+beam*(.003+.028*smoothstep(4.,16.,depth));
         gl_PointSize=clamp((size+.004*streak)*res*stretch/depth,1.,ahead?6.:14.+21.*streak);
         gl_Position=projectionMatrix*vec4(mv,1.);
@@ -749,12 +871,8 @@ export function crystals(group,world){
   }))
   mesh.frustumCulled=false
   mesh.renderOrder=3
-  mesh.onBeforeRender=(renderer,scene,camera)=>{
+  mesh.onBeforeRender=renderer=>{
     res.value=renderer.domElement.height
-    if(!world.freeride)return
-    // Local tangent under the camera, including on the lip of a jump.
-    const {x,y,z}=camera.position,h=world.height
-    floorPlane.value.set((h(x+4,-z)-h(x-4,-z))/8,h(x,-z)-y,(h(x,-z-4)-h(x,-z+4))/8)
   }
   group.add(mesh)
   return (p,t,distance)=>{

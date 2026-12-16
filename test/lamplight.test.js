@@ -5,6 +5,7 @@ import {lampAt,lamplight,nightLight} from '../src/lamplight.js'
 import {createLodges,lodgeSites} from '../src/lodges.js'
 import {createLift} from '../src/lift.js'
 import {course} from '../src/world.js'
+import {mountainWind} from '../src/wind.js'
 
 test('the skier and the ground sample the same light texels, with no spill at map edges',()=>{
   const scene=new Scene(),owner=new MeshBasicMaterial()
@@ -27,7 +28,7 @@ test('the skier and the ground sample the same light texels, with no spill at ma
 })
 
 test('each piste shares and releases one light map for lift stations and chalet porches',()=>{
-  for(const i of [0,1,2]){
+  for(const i of [0,1]){
     const world=course(i),scene=new Scene()
     const lift=createLift(scene,world),map=scene.userData.lamplight
     createLodges(scene,world)
@@ -63,4 +64,44 @@ test('revisiting a chalet restores the chimney time and keeps the uphill roof in
   assert.equal(time.value,45)
   lodges.update(s,48,290)
   assert.equal(time.value,48)
+})
+
+test('chimney parcels integrate local wind history and rewind without a warmup',()=>{
+  for(const route of [0,1]){
+    const scene=new Scene(),world=course(route)
+    const lodges=createLodges(scene,world)
+    const smoke=scene.children.find(o=>o.isPoints)
+    const {attributes:{position,flow},drawRange}=smoke.geometry
+    assert.equal(smoke.visible,false)
+    const s=-position.getZ(0),t=26.35
+    const visible=()=>flow.array.slice(4*drawRange.start,4*(drawRange.start+drawRange.count))
+    lodges.update(s,t)
+    const original=visible()
+    assert.ok(drawRange.count>0&&drawRange.count<position.count)
+    const wind={}
+    for(const weather of [1,2,3,0]){
+      scene.userData.weather=weather
+      lodges.update(s,t)
+      assert.equal(smoke.material.uniforms.weather.value,weather)
+      // Compare a full plume with a finer integral over the same history.
+      const i=drawRange.start+drawRange.count-1
+      const duration=flow.getZ(i)*3.5,step=duration/400
+      let x=0,z=0,power=0
+      for(let j=0;j<400;j++){
+        mountainWind(t-(j+.5)*step,weather,position.getX(i),-position.getZ(i),wind)
+        x+=step*wind.x
+        z+=step*wind.z
+        power+=wind.power/400
+      }
+      assert.ok(Math.abs(x-flow.getX(i))<.005)
+      assert.ok(Math.abs(z-flow.getY(i))<.005)
+      assert.ok(Math.abs(power-flow.getW(i))<.002)
+    }
+    lodges.update(world.length,84.6)
+    const version=flow.version
+    lodges.update(0,1.35)
+    assert.ok(!smoke.visible&&flow.version===version)
+    lodges.update(s,t)
+    assert.deepEqual(visible(),original)
+  }
 })

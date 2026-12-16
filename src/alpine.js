@@ -8,18 +8,19 @@ import {bindImprint} from './snowprint.js'
 import {massif} from './massif.js'
 import {skyFragment} from './sky.js'
 import {flakes} from './weather.js'
-import {snowRelief,sastrugi,iceGrains} from './snowrelief.js'
+import {snowRelief,iceGrains} from './snowrelief.js'
+import {glacierRelief} from './glacier.js'
+import {ahead,behind,restoreStrip} from './opening.js'
 import {slopeGeometry,span,firstStrip,snowHeight} from './slopegeometry.js'
 import {canopyCover,morning,evening,moon} from './canopy.js'
 import {snowFragment,snowShadows} from './surface.js'
 import {snowfallFog} from './mist.js'
-import {valleyCover,sunrise} from './valleyshade.js'
-import {debris} from './moraine.js'
+import {valleyCover} from './valleyshade.js'
 import {beamGLSL,createBeam} from './headlamp.js'
 
 const weather={value:0},clock={value:0},lightDir={value:new T.Vector3()}
 const grainTravel={value:new T.Vector4(0,-1,0,0)}
-let frost,drifts,crystals,noiseMap,panorama,twilight
+let frost,crystals,crevasses,noiseMap,panorama,twilight
 
 function repeatingMap(data,size){
   const map=new T.DataTexture(data,size,size)
@@ -27,6 +28,10 @@ function repeatingMap(data,size){
   map.anisotropy=4
   map.minFilter=T.LinearMipmapLinearFilter;map.generateMipmaps=true;map.needsUpdate=true
   return map
+}
+export function installRelief({data,size},ice){
+  if(ice)crevasses=repeatingMap(data,size)
+  else frost=repeatingMap(data,size)
 }
 function iceMap(){
   if(!frost){
@@ -53,13 +58,13 @@ export async function loadSkies(){
 }
 export function atmosphere(scene,world){
   scene.fog=new T.FogExp2(0xc5d8ed,.0031)
-  const basin=world.freeride||world.index===2?valleyCover(world):null
-  scene.userData.shadowAt=basin?.shadowAt
+  const cliffs=world.index===1?valleyCover(world):null
+  scene.userData.shadowAt=cliffs?.shadowAt
   scene.userData.weather=0
   scene.userData.beam=createBeam()
   const bloom=glare(scene)
   const snow=flakes(scene,lightDir)
-  const back=massif(scene,world,weather,noise(),clock)
+  massif(scene,world,weather,noise(),clock)
   const sky=new T.Mesh(new T.SphereGeometry(30000,64,40),new T.ShaderMaterial({
     side:T.BackSide, depthWrite:false,fog:false,
     uniforms:{weather,grain:{value:noise()},clock,pano:{value:panorama},turn:{value:world.sky},descent:{value:0}},
@@ -82,11 +87,9 @@ export function atmosphere(scene,world){
   const offset=new T.Vector3()
   scene.add(sun,sun.target,hemi,sky)
   scene.userData.skyUniforms=sky.material.uniforms
+  scene.userData.lightDir=lightDir
   let prev=-1,direct=1
   return function update(camera,p,m,t,res,width=Math.round(res*camera.aspect)){
-    // Every vertex of the rear wall lies above the start. A downhill
-    // view needs none of it, even if a tile sphere straddles the camera.
-    if(back)back.visible=firstStrip(camera)===-Infinity
     const dusk=m===1,storm=m===2,night=m===3
     bloom(camera,width,res,dusk)
     clock.value=t
@@ -96,24 +99,24 @@ export function atmosphere(scene,world){
     const frustum=2/camera.projectionMatrix.elements[5]
     grainTravel.value.set(Math.sin(p.yaw),-Math.cos(p.yaw),p.speed/1490,.004*frustum)
     sky.material.uniforms.turn.value=(world.sky)+(camera.aspect<.92?.055:0)
-    if(prev!==m){
+    if(prev!==m||weather.value!==m){
       prev=m
       weather.value=m
       sky.material.uniforms.pano.value=dusk?twilight:panorama
       sun.color.set(night?0xa0d9ff:dusk?0xffb67c:storm?0xdef0ff:0xfff0d6)
       hemi.color.set(night?0x7499e3:dusk?0xb5bfed:storm?0xc6ddf6:0xe3eeff)
       hemi.groundColor.set(night?0x3d82a5:dusk?0xb889a0:0x91a4cb)
-      direct=night?1.27:storm?.84:dusk?2.56:world.freeride?2.65:2.3
+      direct=night?1.27:storm?.84:dusk?2.56:2.3
       scene.userData.sunlight=direct
       scene.userData.weather=m
       hemi.intensity=night?.88:storm?2.1:dusk?1.64:1.8
-      offset.fromArray(night?moon:dusk?evening:world.freeride?sunrise:morning)
+      offset.fromArray(night?moon:dusk?evening:morning)
       lightDir.value.copy(offset).normalize()
       scene.fog.color.set(night?0x436490:dusk?0xe5adc0:storm?0xc4d6e6:0xc5d8ed)
       // Match tree and prop visibility to the average column of snow.
-      scene.fog.density=world.freeride?(storm?.00241:.00126):storm?.00354:dusk?.00265:.00288
+      scene.fog.density=storm?.00354:dusk?.00265:.00288
     }
-    const shade=basin?basin.shadowAt(p.x,p.s,m):0
+    const shade=cliffs?cliffs.shadowAt(p.x,p.s,m):0
     snow(m,t,res,camera.position,shade,p.at!==undefined)
     scene.userData.shelter=shade
     sun.intensity=direct*(1-.85*shade)
@@ -138,25 +141,16 @@ function snowMaterial(scene,world,trees){
     const {data,size}=iceGrains()
     crystals=repeatingMap(data,size)
   }
-  if(!world.freeride&&!treeShadows.has(world))treeShadows.set(world,canopyCover(world,trees))
-  const field=world.freeride?valleyCover(world):treeShadows.get(world)
-  const cover=shadeMap(field)
-  if(field.rocks)debris(scene,field.rocks,noise(),cover,weather,lightDir,clock)
-  if(world.freeride&&!drifts){
-    const {data,size}=sastrugi()
-    drifts=repeatingMap(data,size)
-  }
-  const cliff=world.index===2?shadeMap(valleyCover(world)):null
+  if(!treeShadows.has(world))treeShadows.set(world,canopyCover(world,trees))
+  const cover=shadeMap(treeShadows.get(world))
+  const cliff=world.index===1?shadeMap(valleyCover(world)):null
   const mat=new T.MeshLambertMaterial()
   const lamps=scene.userData.lamplight
   if(lamps)mat.defines={...mat.defines,LAMPLIGHT:1}
-  if(world.freeride)mat.defines={...mat.defines,VALLEY:1}
   if(cliff)mat.defines={...mat.defines,ICEFALL:1}
   const dye=courseDye(mat,world)
   mat.addEventListener('dispose',()=>{cover.dispose();cliff?.dispose()})
   mat.onBeforeCompile=shader=>{
-    if(world.freeride)shader.uniforms.drifts={value:drifts}
-    shader.uniforms.isBasin={value:world.freeride?1:0}
     shader.uniforms.lightDir=lightDir;shader.uniforms.skiTime=clock
     shader.uniforms.reliefMap={value:iceMap()}
     shader.uniforms.iceGrains={value:crystals}
@@ -167,6 +161,11 @@ function snowMaterial(scene,world,trees){
     shader.uniforms.grain={value:noise()};shader.uniforms.weather=weather
     if(lamps)shader.uniforms.lamplight={value:lamps}
     if(cliff){
+      if(!crevasses){
+        const {data,size}=glacierRelief()
+        crevasses=repeatingMap(data,size)
+      }
+      shader.uniforms.iceWall={value:crevasses}
       shader.uniforms.cliffMap={value:cliff}
       shader.uniforms.cliffSize={value:new T.Vector2(cliff.image.width,cliff.image.height)}
     }
@@ -175,10 +174,6 @@ function snowMaterial(scene,world,trees){
       #ifdef ICEFALL
         attribute vec2 glacier;
         varying float iceDepth;
-      #endif
-      #ifdef VALLEY
-        attribute vec2 depthOfSnow;
-        varying float looseSnow;
       #endif
       #ifdef NEAR_SLOPE
         attribute vec4 distant;
@@ -197,16 +192,7 @@ function snowMaterial(scene,world,trees){
         #endif
         // Fold the skirt into the deep valley behind the last visible
         // shoulder. A new strip starts entirely below the skyline.
-        #ifdef VALLEY
-          looseSnow=depthOfSnow.x;
-          #ifdef NEAR_SLOPE
-            looseSnow=mix(looseSnow,depthOfSnow.y,blend);
-          #endif
-          float horizon=smoothstep(805.,1050.,abs(cameraPosition.z-position.z));
-          transformed.y-=horizon*407.;
-        #else
-          transformed.y-=smoothstep(595.,839.,abs(cameraPosition.z-position.z))*287.;
-        #endif
+        transformed.y-=smoothstep(595.,839.,abs(cameraPosition.z-position.z))*287.;
         #ifdef ICEFALL
           iceDepth=glacier.x;
           #ifdef NEAR_SLOPE
@@ -215,7 +201,7 @@ function snowMaterial(scene,world,trees){
         #endif
         // IMPRINT_VERTEX
         skiP=transformed;`)
-    shader.fragmentShader='varying vec3 skiP;varying vec3 skiN;varying vec2 trail;uniform sampler2D grain;uniform sampler2D canopy;uniform vec2 size;uniform vec3 lightDir;uniform sampler2D reliefMap;uniform float weather,isBasin,skiTime;\n'+shader.fragmentShader
+    shader.fragmentShader='varying vec3 skiP;varying vec3 skiN;varying vec2 trail;uniform sampler2D grain;uniform sampler2D canopy;uniform vec2 size;uniform vec3 lightDir;uniform sampler2D reliefMap;uniform float weather,skiTime;\n'+shader.fragmentShader
       .replace('#include <shadowmap_pars_fragment>',`#include <shadowmap_pars_fragment>
         #include <shadowmask_pars_fragment>
         uniform sampler2D iceGrains;
@@ -223,15 +209,11 @@ function snowMaterial(scene,world,trees){
         ${snowShadows}
         ${beamGLSL}
         ${snowfallFog}
-        #ifdef VALLEY
-          uniform sampler2D drifts;
-          varying float looseSnow;
-        #endif
         #ifdef LAMPLIGHT
           uniform sampler2D lamplight;
         #endif
         #ifdef ICEFALL
-          uniform sampler2D cliffMap;
+          uniform sampler2D cliffMap,iceWall;
           uniform vec2 cliffSize;
           varying float iceDepth;
         #endif
@@ -242,9 +224,6 @@ function snowMaterial(scene,world,trees){
       .replace('#include <opaque_fragment>',snowFragment)
       .replace('#include <fog_fragment>',`
         if(weather!=2.){
-        #ifdef VALLEY
-          #include <fog_fragment>
-        #else
           // Keep a little relief on the high shoulders above the deck of
           // cloud. At full fog density they become flat, solid silhouettes.
           float depth=fogDensity*vFogDepth;
@@ -253,7 +232,6 @@ function snowMaterial(scene,world,trees){
           float variation=high.g*.19+low.a*.18+w.r*.09;
           float thin=.71+variation;
           gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,air*mix(1.,thin,haze));
-        #endif
         }`)
     dye?.(shader)
   }
@@ -262,7 +240,8 @@ function snowMaterial(scene,world,trees){
 
 // Each terrain strip shares its boundary samples with the next. Distant strips
 // have a lower longitudinal resolution without introducing T-junctions.
-export function terrain(scene,world,trees){
+export function terrain(scene,world,trees,opening){
+  if(opening?.cover)treeShadows.set(world,opening.cover)
   const mat=snowMaterial(scene,world,trees),geometry=slopeGeometry(world)
   const close=mat.clone()
   close.defines={...mat.defines,NEAR_SLOPE:1}
@@ -270,7 +249,11 @@ export function terrain(scene,world,trees){
   bindImprint(close,scene)
   bindImprint(mat,scene,false)
   const far=new Map(),near=new Map(),queue=[]
-  const ahead=world.freeride?18:15,behind=world.freeride?18:7
+  // The same launch surface is needed after a restart or menu visit.
+  const launch=[new Map(),new Map()]
+  for(const strip of opening?.strips??[]){
+    launch[+strip.dense].set(strip.index,restoreStrip(strip))
+  }
   let last=-999
   function job(index,dense){
     return {index,dense,rows:geometry(index,dense,far.get(index)?.geometry)}
@@ -288,15 +271,23 @@ export function terrain(scene,world,trees){
     for(const [k,m] of map){
       if(k<start||k>end){
         scene.remove(m)
-        m.geometry.dispose()
+        if(!launch[+dense].has(k))m.geometry.dispose()
         map.delete(k)
       }
     }
     for(let k=start;k<=end;k++)if(!map.has(k)){
-      const task=queue.find(q=>q.index===k&&q.dense===dense)??job(k,dense)
-      while(!task.mesh)advance(task)
-      map.set(k,task.mesh)
-      scene.add(task.mesh)
+      const initial=launch[+dense].get(k)
+      let mesh
+      if(initial){
+        mesh=new T.Mesh(initial,dense?close:mat)
+        mesh.receiveShadow=true
+      }else{
+        const task=queue.find(q=>q.index===k&&q.dense===dense)??job(k,dense)
+        while(!task.mesh)advance(task)
+        mesh=task.mesh
+      }
+      map.set(k,mesh)
+      scene.add(mesh)
     }
   }
   function update(s,camera){

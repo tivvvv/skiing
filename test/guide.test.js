@@ -1,7 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {course,createRun} from '../src/world.js'
-import {gateGuide} from '../src/guide.js'
+import {controls} from '../src/controls.js'
+import {motionClock} from '../src/motion.js'
+import {turnLine} from '../src/turnline.js'
+import {BACKFLIP} from '../src/stunts.js'
+import {firstJump,gateGuide} from '../src/guide.js'
 
 const dt=1/120
 const lane={center:()=>0,width:()=>22,height:(x,s)=>-.18*s,length:140,
@@ -70,7 +74,7 @@ test('the projection stops before roadside scenery and resets after a recovery',
 })
 
 test('a predicted crest on Icefall keeps its crossing while the skier is in flight',()=>{
-  const world=course(2),run=start(world,false,4),forecast=gateGuide(world)
+  const world=course(1),run=start(world,false,4),forecast=gateGuide(world)
   const {p}=run,input={assist:true,tuck:true,turn:0}
   const gate=world.gates[1]
   let estimate,x,s
@@ -87,7 +91,7 @@ test('a predicted crest on Icefall keeps its crossing while the skier is in flig
 })
 
 test('Icefall warns before the two flights into gate 11 and marks only the airborne segments',()=>{
-  const world=course(2),gate=world.gates[10],input={assist:true,tuck:true,turn:0}
+  const world=course(1),gate=world.gates[10],input={assist:true,tuck:true,turn:0}
   for(const board of [false,true]){
     const run=start(world,board,4),{p}=run,forecast=gateGuide(world)
     let first,x,s
@@ -118,7 +122,7 @@ test('Icefall warns before the two flights into gate 11 and marks only the airbo
 })
 
 test('crossing a gate in the air keeps a preview and changing controls forecasts the actual landing',()=>{
-  const world=course(2),run=start(world,false,4),{p}=run,forecast=gateGuide(world)
+  const world=course(1),run=start(world,false,4),{p}=run,forecast=gateGuide(world)
   const cruise={assist:true,tuck:true,turn:0}
   while(p.passed<2&&p.time<20){
     forecast(p,cruise)
@@ -140,7 +144,7 @@ test('crossing a gate in the air keeps a preview and changing controls forecasts
 })
 
 test('a guide switched on in mid-air waits for a real ground sample',()=>{
-  const world=course(2),run=start(world,false,4),{p}=run,forecast=gateGuide(world)
+  const world=course(1),run=start(world,false,4),{p}=run,forecast=gateGuide(world)
   const input={assist:true,tuck:true,turn:0}
   while(!p.flight&&p.time<20)run.step(dt,input)
   assert.ok(p.flight>0)
@@ -149,8 +153,43 @@ test('a guide switched on in mid-air waits for a real ground sample',()=>{
   assert.ok(forecast(p,input).line.length)
 })
 
+test('a progressive steering key held through the first crest preserves the preview across both flights',()=>{
+  const world=course(1),gate=world.gates[10],line=turnLine(world,gate)
+  for(const board of [false,true])for(const hz of [30,60,144]){
+    const run=start(world,board,4),{p}=run,forecast=gateGuide(world)
+    const motion=motionClock(run),keys=controls()
+    keys.down('KeyW')
+    let steering=false,released=false,first=false,second=false,expected
+    while(p.s<gate.s&&p.time<50){
+      if(!steering&&p.s>=gate.s-line.lead){
+        steering=true
+        keys.down('KeyD')
+      }
+      if(steering&&!released&&p.flight>.16){
+        released=true
+        keys.up('KeyD')
+      }
+      const input=keys.sample(true,{turn:0})
+      motion.advance(1/hz,input)
+      if(p.s<gate.s-105||p.s>=gate.s)continue
+      const guide=forecast(p,input)
+      if(!p.flight)continue
+      assert.ok(guide?.crossing!=null)
+      assert.ok(Math.abs(guide.crossing-gate.x)<gate.r)
+      if(!released)first=true
+      else{
+        expected??=guide.crossing
+        assert.ok(Math.abs(guide.crossing-expected)<1e-7)
+        if(p.s>gate.s-9)second=true
+      }
+    }
+    assert.ok(first&&second&&p.passed===11)
+    assert.equal(p.miss,0)
+  }
+})
+
 test('an early correction can turn a miss into a hit and an airborne reversal updates the release point',()=>{
-  const world=course(2),gate=world.gates[10],run=start(world,false,4),{p}=run
+  const world=course(1),gate=world.gates[10],run=start(world,false,4),{p}=run
   const forecast=gateGuide(world),cruise={assist:true,tuck:true,turn:0}
   for(let i=0;i<37*120;i++)run.step(dt,cruise)
   function advance(seconds,turn){
@@ -179,4 +218,95 @@ test('an early correction can turn a miss into a hit and an airborne reversal up
   }
   assert.equal(reversed.crossing,x+(p.x-x)*(gate.s-s)/(p.s-s))
   assert.equal(p.miss,0)
+})
+
+test('the first jump cue gives time to respond and stops on takeoff or braking',()=>{
+  const glide={tuck:true,assist:true}
+  for(const index of [0,1])for(const board of [false,true]){
+    const world=course(index),run=start(world,board,4),{p}=run
+    let approach=0,launch=0,last=1
+    const meter={}
+    while(p.s<world.takeoff.first&&p.time<14){
+      const cue=firstJump(world,p,meter)
+      if(cue){
+        assert.ok(meter.target>0&&meter.target<1)
+        assert.ok(meter.left<=last&&meter.left>=0)
+        assert.equal(meter.left<=meter.target,cue==='launch')
+        last=meter.left
+      }
+      if(cue==='approach')approach++
+      if(cue==='launch'){
+        launch++
+        for(const key of ['flight','brake','steer','tricksLanded'])
+          assert.equal(firstJump(world,{...p,[key]:1}),undefined)
+      }
+      run.step(dt,glide)
+    }
+    assert.ok(approach*dt>.65&&approach*dt<1.1)
+    assert.ok(launch*dt>.4&&launch*dt<.65)
+    assert.equal(firstJump(world,p),undefined)
+  }
+})
+
+test('two thumbs can follow the first takeoff and landing windows without lifting',()=>{
+  const pad={turn:0},hz=60
+  for(const index of [0,1])for(const board of [false,true]){
+    const world=course(index),run=start(world,board,4),{p}=run
+    const input=controls(),clock=motionClock(run)
+    input.press(1,'steer',0)
+    input.press(2,'KeyW')
+    let jumped=false,braced=false
+    while(!p.tricksLanded&&p.time<15){
+      if(firstJump(world,p)==='launch'&&!jumped)jumped=input.slide(2,'KeyX')
+      if(p.absorbCue==='press'&&!braced)braced=input.slide(2,'KeyW')
+      clock.advance(1/hz,input.sample(true,pad))
+    }
+    assert.ok(jumped&&braced&&input.held('KeyW'))
+    assert.equal(input.turn,0)
+    assert.equal(p.tricksLanded,1)
+    assert.equal(p.lastTrick,700)
+  }
+})
+
+test('the map updates on both loading and cancelling a takeoff within one tick',()=>{
+  const glide={tuck:true,assist:true}
+  for(const index of [0,1])for(const cancel of [false,true]){
+    const world=course(index),run=start(world,false,4),{p}=run,forecast=gateGuide(world)
+    while(p.s<152&&p.time<15)run.step(dt,glide)
+    const gate=world.gates[p.passed],before=forecast(p,glide)
+    run.step(dt,{...glide,tricks:BACKFLIP})
+    const loaded=forecast(p,glide)
+    assert.ok(p.pendingTricks&&loaded.launch<before.launch)
+    if(cancel)run.clearJumpBuffer()
+    const estimate=forecast(p,glide)
+    assert.equal(estimate.crossing,cancel?before.crossing:loaded.crossing)
+    let x,s
+    while(p.s<gate.s&&p.time<15){
+      x=p.x;s=p.s
+      run.step(dt,glide)
+    }
+    assert.equal(estimate.crossing,x+(p.x-x)*(gate.s-s)/(p.s-s))
+  }
+})
+
+test('a tap between samples revises the projected line even with the axis back at zero',()=>{
+  const run=start(lane),{p}=run,forecast=gateGuide(lane)
+  const coast={turn:0,tuck:true,assist:true}
+  assert.equal(forecast(p,coast).crossing,0)
+  run.step(dt,{...coast,turn:.41})
+  run.step(dt,coast)
+  const updated=forecast(p,{...coast,turnTap:{axis:1,duration:dt,progressive:true}})
+  assert.ok(updated.crossing>.05)
+  assert.equal(updated.crossing,gateGuide(lane)(p,coast).crossing)
+})
+
+test('sprint pressure invalidates the coasting projection before the next tick',()=>{
+  const run=start(lane),{p}=run,forecast=gateGuide(lane)
+  const input={turn:0,tuck:true},fast={...input,sprint:true}
+  const line=forecast(p,input),sprinting=forecast(p,fast)
+  assert.ok(sprinting.line[0].s>line.line[0].s)
+  assert.equal(forecast(p,fast),sprinting)
+  assert.deepEqual(forecast(p,input).line,line.line)
+  for(let i=0;i<12;i++)run.step(dt,fast)
+  assert.equal(sprinting.line[0].s,p.s)
 })

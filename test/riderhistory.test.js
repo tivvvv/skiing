@@ -80,6 +80,24 @@ test('arbitrary seeks across eight seconds restore folds and leave the next live
   }
 })
 
+test('a saved snowboard extension cannot shift the bindings on the next live edge',()=>{
+  const rider=createRider(),control=createRider()
+  const deck=rider.root.getObjectByName('snowboard')
+  const run={speed:30,board:true,carve:.61,steer:.74,air:0,flight:0,load:1}
+  const grab={...run,air:2.5,flight:.63,load:0,fold:1,grab:1,tweak:1}
+  for(let i=0;i<=30;i++){
+    const pose=i===0?grab:run
+    for(const actor of [rider,control])actor.update(pose,1/60,i/60)
+    rider.record(i/60)
+  }
+  rider.seek(grab,0)
+  assert.ok(deck.position.x>.14&&deck.position.z>.06)
+  for(const actor of [rider,control])actor.update(run,1/60,31/60)
+  assert.equal(deck.position.x,0)
+  assert.equal(deck.position.z,0)
+  assert.deepEqual(snapshot(rider.root),snapshot(control.root))
+})
+
 test('a helmet shot recovers the original gloves and recomputes window light at the cursor',()=>{
   const scene=new Scene(),owner=new MeshBasicMaterial()
   const world={height:()=>0,length:140}

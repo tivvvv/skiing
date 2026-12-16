@@ -2,6 +2,7 @@ import * as THREE from 'three'
 import {random,smooth} from './world.js'
 import {lampAt,lamplight,nightLight} from './lamplight.js'
 import {lodgeBoundary} from './obstacles.js'
+import {mountainWind} from './wind.js'
 
 // Keep the overhangs off the piste, even at sharp bends.
 export function lodgeSites(world) {
@@ -477,59 +478,123 @@ function facadeMaterial(scene,tex){
   return {mat,noise}
 }
 
-// Condensation dissipates into the same crosswind that carries the
-// blowing snow. The handful of lit chimneys share one transparent pass.
+// A billow carries the wind it has already travelled through. Integrate
+// backwards from the shutter time, sharing the same history for every
+// parcel from one flue. Neither a pause nor a seek needs a simulation step.
 function chimneyVapour(scene,clouds,noise){
-  const positions=[],seeds=[]
-  for(const [j,source] of clouds.entries()){
-    for(let i=0;i<17;i++){
+  const count=25,lifetime=3.5,interval=lifetime/count
+  const positions=[],shade=[]
+  clouds.sort((a,b)=>b.z-a.z)
+  for(const source of clouds){
+    const shadow=w=>scene.userData.shadowAt?.(source.x,-source.z,w)??0
+    const sun=shadow(0),dusk=shadow(1),moon=shadow(3)
+    for(let i=0;i<count;i++){
       positions.push(source.x,source.y,source.z)
-      seeds.push(i/17,1.91*j)
+      shade.push(sun,dusk,moon)
     }
   }
+  const flow=new THREE.BufferAttribute(new Float32Array(count*clouds.length*4),4)
+  flow.setUsage(THREE.DynamicDrawUsage)
   const geo=new THREE.BufferGeometry()
   geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3))
-  geo.setAttribute('seed',new THREE.Float32BufferAttribute(seeds,2))
-  const time={value:0},scale={value:600}
+  geo.setAttribute('shade',new THREE.Float32BufferAttribute(shade,3))
+  geo.setAttribute('flow',flow)
+  const time={value:0},scale={value:600},weather={value:0}
   const material=new THREE.ShaderMaterial({
     transparent:true,depthWrite:false,
-    uniforms:{time,scale,mist:{value:scene.fog?.color??new THREE.Color(0xc5d8ed)},detail:{value:noise}},
+    uniforms:{time,scale,weather,sun:scene.userData.lightDir??{value:new THREE.Vector3(1,1,0).normalize()},
+      mist:{value:scene.fog?.color??new THREE.Color(0xc5d8ed)},detail:{value:noise}},
     vertexShader:`
-      attribute vec2 seed;
-      uniform float time,scale;
-      varying vec3 puff;
+      attribute vec4 flow;
+      attribute vec3 shade;
+      uniform float time,scale,weather;
+      uniform vec3 sun,mist;
+      varying vec4 puff;
+      varying vec3 tint;
+      varying vec2 light;
       void main(){
-        float age=fract(seed.x+.307*time+.89*seed.y);
-        float phase=seed.y+time*1.62;
-        float sway=.53*sin(phase-age*4.)+.26*cos(age*11.+phase);
-        vec3 p=position+vec3(.46+age*(.83+3.9*age+sway),
-                            .07+age*(4.1+.59*cos(phase-age*5.)),age*(.66+sway));
+        float age=flow.z,power=flow.w;
+        float birth=time-${lifetime}*age;
+        float phase=.113*position.z+.63*position.x+birth*3.67;
+        float swell=sin(phase)+.42*cos(phase*2.37);
+        // Hot air escapes below the cap, then rolls into the crosswind.
+        float lift=age*(6.77-2.08*age)*(1.-.28*power);
+        vec2 drift=flow.xy*(.48+.52*smoothstep(0.,.52,age));
+        vec3 p=position+vec3(.42+drift.x,.03+lift,drift.y);
+        p+=age*vec3(.37*cos(phase),.29*swell,.36*sin(.71*phase+age*5.));
         vec4 pos=viewMatrix*vec4(p,1.);
-        float fade=(1.-smoothstep(70.,208.,-pos.z))*smoothstep(0.,.087,age);
-        puff=vec3(fade*(1.-age)*(1.-age),seed+age*.048);
-        gl_PointSize=min(212.,scale*(.65+age*3.67)/max(1.,-pos.z));
+        float fade=(1.-smoothstep(70.,208.,-pos.z))*smoothstep(0.,.044,age);
+        float size=.68+age*(3.29+1.04*power+.43*swell);
+        float mass=(1.-age)*(1.-age)*(.94+.16*swell);
+        mass*=1.+.21*smoothstep(14.,53.,-pos.z);
+        puff=vec4(vec2(.006*phase+.02*age,.008*phase-.022*age),age,fade*mass);
+        vec3 dir=mat3(viewMatrix)*sun;
+        light=vec2(dir.x,-dir.y);
+        float shadow=weather==3.?shade.z:weather==1.?shade.y:weather==2.?0.:shade.x;
+        vec3 color=weather==3.?vec3(.209,.296,.463):weather==1.?vec3(1.03,.716,.625):
+                   weather==2.?vec3(.55,.681,.785):vec3(.812,.872,.958);
+        vec3 core=weather==3.?vec3(.197,.247,.338):weather==1.?vec3(.365,.309,.368):vec3(.265,.338,.45);
+        // Forward scattering is strongest towards a low sun or moon.
+        float backlight=max(0.,dot(dir,normalize(pos.xyz)));
+        float halo=backlight*backlight*(1.-shadow)*(weather==2.?0.:1.);
+        color=mix(core,color,smoothstep(.035,.565,age));
+        color*=1.+.53*halo;
+        tint=mix(color*(1.-.32*shadow),mist,smoothstep(45.,170.,-pos.z));
+        gl_PointSize=min(256.,scale*size/max(1.,-pos.z));
         gl_Position=projectionMatrix*pos;
       }
     `,
     fragmentShader:`
-      varying vec3 puff;
-      uniform vec3 mist;
+      varying vec4 puff;
+      varying vec3 tint;
+      varying vec2 light;
       uniform sampler2D detail;
       void main(){
         vec2 uv=gl_PointCoord-.5;
-        float d=texture2D(detail,uv*.049+puff.yz).x-.5;
-        float alpha=(1.-smoothstep(.01,.27,dot(uv,uv)+d*.108))*puff.x;
-        gl_FragColor=vec4(mist*1.24,alpha*.254);
+        vec2 curl=texture2D(detail,puff.xy+uv*.038).rg-.5;
+        vec2 p=uv+.218*curl;
+        vec2 wisps=texture2D(detail,puff.yx-p*.097).rg-.5;
+        float d=dot(p,p)+.063*wisps.x;
+        float alpha=(1.-smoothstep(.008,.192,d))*(1.-smoothstep(.18,.25,dot(uv,uv)));
+        alpha*=puff.w*(.405+.421*curl.y+.291*wisps.y);
+        float side=dot(p,light)+.64*curl.x+.29*wisps.y;
+        gl_FragColor=vec4(tint*(.96+.91*side+.16*puff.z),alpha);
         #include <colorspace_fragment>
       }
     `
   })
-  const vapour=new THREE.Points(geo,material)
+  const vapour=new THREE.Points(geo,material),wind={}
   vapour.onBeforeRender=(renderer,scene,camera)=>{
     scale.value=renderer.domElement.height*.5*camera.projectionMatrix.elements[5]
   }
   scene.add(vapour)
-  return vapour
+  return (s,t,behind)=>{
+    time.value=t
+    weather.value=scene.userData.weather??0
+    let first=clouds.length,last=0
+    for(let j=0;j<clouds.length;j++){
+      const source=clouds[j],d=source.z+s
+      if(d>=behind||d<=-210)continue
+      first=Math.min(j,first)
+      last=j+1
+      const phase=t/interval+j*.618
+      const offset=phase-Math.floor(phase)
+      let x=0,z=0,gust=0,prev=0
+      for(let i=0;i<count;i++){
+        const age=(i+offset)*interval,dt=age-prev
+        mountainWind(t-age+.5*dt,weather.value,source.x,-source.z,wind)
+        x+=wind.x*dt
+        z+=wind.z*dt
+        gust+=wind.power*dt
+        flow.setXYZW(j*count+i,x,z,age/lifetime,age?gust/age:wind.power)
+        prev=age
+      }
+    }
+    vapour.visible=first<last
+    if(!vapour.visible)return
+    geo.setDrawRange(first*count,(last-first)*count)
+    flow.needsUpdate=true
+  }
 }
 
 export function createLodges(scene,world) {
@@ -576,8 +641,7 @@ export function createLodges(scene,world) {
   function update(s,t=0,behind=72){
     // The chimney and its shadowed roof can be in the frame for the
     // whole flight. Revisit the same puff on every aperture sample.
-    vapour.material.uniforms.time.value=t
-    vapour.visible=clouds.some(p=>p.z+s<behind&&p.z+s>-210)
+    vapour(s,t,behind)
     for(const house of houses){
       const d=-house.position.z-s
       house.visible=d>=-behind && d<580

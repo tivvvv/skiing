@@ -2,7 +2,11 @@ import {build} from 'esbuild'
 import {readFile,writeFile} from 'node:fs/promises'
 import {fileURLToPath} from 'node:url'
 process.chdir(fileURLToPath(new URL('.',import.meta.url)))
-const result=await build({entryPoints:['src/main.js'],bundle:true,write:false,loader:{'.png':'dataurl','.bin':'binary'},target:['safari16','chrome108','firefox112'],minify:true,legalComments:'inline'})
+const options={bundle:true,write:false,loader:{'.png':'dataurl','.bin':'binary'},
+  target:['safari16','chrome108','firefox112'],minify:true,legalComments:'inline'}
+const worker=await build({...options,entryPoints:['src/prepare.worker.js']})
+const result=await build({...options,entryPoints:['src/main.js'],
+  define:{PREPARE_WORKER:JSON.stringify(worker.outputFiles[0].text)}})
 const read=p=>readFile(p,'utf8')
 const css=await read('src/style.css')
 const html=(await read('src/shell.html'))

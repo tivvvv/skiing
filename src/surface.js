@@ -56,7 +56,7 @@ export const snowFragment=`
   vec4 flake=grit(q*1.41);
   vec4 rind=grit(q*vec2(7.,2.5)+flake.rg*.8);
   vec4 tiny=grit(q*vec2(52.,33.));
-  float rough=max(isBasin,smoothstep(.71,1.04,abs(trail.x)/trail.y+dune.z*.14+flake.w*.018));
+  float rough=smoothstep(.71,1.04,abs(trail.x)/trail.y+dune.z*.14+flake.w*.018);
   float farShade=1.-smoothstep(22.,65.,dist);
 
   // Groomer comb teeth and a broader, shallow seam between adjacent passes.
@@ -94,37 +94,6 @@ export const snowFragment=`
   rip.x+=(1.-rough)*(.055*hatch+.067*tracks);
   vec3 N=normalize(skiN+vec3(rip.x,0.,rip.y));
   // IMPRINT_NORMAL
-  #ifdef VALLEY
-    // Shallow, wind-scoured patches hold sharper crests. Softer deposits
-    // veil the relief. Read the same depth as the ski's planing model.
-    float crust=1.-smoothstep(.29,.72,looseSnow);
-    float exposed=(.47+.68*crust)*(.92+.72*w.b)*(weather==3.?.68:1.);
-    float scoured=exposed*(1.-smoothstep(33.,87.,dist))*smoothstep(.57,.84,skiN.y);
-    mat2 direction=mat2(.933,-.36,.36,.933);
-    vec2 scale=vec2(1./32.,1./23.);
-    vec2 windUV=(direction*q+2.6*w.xy+.38*bank.ba)*scale;
-    vec4 wave=texture2D(drifts,windUV,.41);
-    #ifdef NEAR_SLOPE
-      // Resolve the leading face at grazing angles without pushing the
-      // whole slope into the running surfaces of the board and skis.
-      vec2 eyeStep=-(direction*ray.xz)*scale*(.137*scoured*farShade*skiN.y/max(.47,dot(-ray,skiN)));
-      windUV+=eyeStep*(wave.b-.13);
-      wave=texture2D(drifts,windUV,.49);
-    #endif
-    scoured*=1.-smoothstep(.024,.24,printDepth+printRim);
-    vec4 slivers=texture2D(drifts,scour*scale*2.17+.26*w.xy+.026*bank.xy,.68);
-    vec2 facetSlope=(wave.rg-.502)*direction+.34*(slivers.rg-.502)*windFrame;
-    vec2 raise=facetSlope*scoured*.84*(1.-smoothstep(.021,.174,facetWidth)*.82);
-    N=normalize(N+vec3(raise.x,0.,raise.y));
-    scoured*=1.-.87*smoothstep(.063,.264,facetWidth);
-    float crestShade=(wave.a-.502+.38*(slivers.a-.502))*scoured;
-    // Sample towards the light for a narrow cast shadow under the brow.
-    vec2 lightStep=(direction*L.xz)*scale*.35;
-    float nearRim=.2*(texture2D(drifts,windUV+lightStep,.49).b-wave.b);
-    float falloff=.35*max(.0,dot(skiN,L))/max(.5,skiN.y);
-    float lee=smoothstep(-.014,.062,nearRim*scoured-.74*falloff)*scoured;
-    float deposition=(wave.b+.45*slivers.b-.13)*scoured;
-  #endif
 
   // Broad variation of direct sunlight under broken cloud, independent of
   // the repeating terrain strips. Diffuse sky light keeps shaded snow blue.
@@ -133,12 +102,10 @@ export const snowFragment=`
   vec4 low=grit(slowWind*.019+high.rb*.8);
   float cloud=smoothstep(-.19,.165,high.g+.49*low.a+.17*w.g-.015);
   float vis=mix(.08+.92*cloud,.66+.34*cloud,1.-rough*.87);
-  vec2 coverUV=(vec2(q.x,-q.y+96.)/(1.+3.*isBasin)+vec2(.5*size.x,0.))/size;
+  vec2 coverUV=(vec2(q.x,-q.y+96.)+vec2(.5*size.x,0.))/size;
   vec4 coverMap=texture2D(canopy,coverUV);
   float blocked=weather==1.?coverMap.b:weather==3.?coverMap.a:coverMap.g;
-  #ifdef VALLEY
-    blocked*=weather==2.?.26:.93;
-  #elif defined(USE_SHADOWMAP)
+  #ifdef USE_SHADOWMAP
     blocked*=smoothstep(17.,44.,dist);
   #endif
   #ifdef ICEFALL
@@ -151,7 +118,7 @@ export const snowFragment=`
   float shade=min(snowShadow(),1.-blocked);
   float incidence=dot(N,L);
   float normalSun=max(0.,incidence);
-  float slope=clamp((1.35+.45*isBasin)*normalSun+.05,0.,1.12);
+  float slope=clamp(1.35*normalSun+.05,0.,1.12);
   float openLight=(1.-.125*rough)*(.966+.095*dune.a);
   float indirect=openLight*(.67+.34*N.y)*(.97+.18*(N.x*.59+N.z*.46));
   float direct=shade*vis*slope;
@@ -172,25 +139,19 @@ export const snowFragment=`
     sun=vec3(.149,.241,.365);
     direct=shade*mix(.71,1.,vis)*clamp(normalSun*1.62+.063,.0,1.);
   }
-  #ifdef VALLEY
-    // Sky return under the thin lips remains cool even in full shade.
-    ambient*=1.+vec3(2.61,2.16,1.56)*crestShade+.254*deposition;
-    direct*=1.+1.34*crestShade-.34*lee;
-  #endif
   vec3 result=ambient+sun*direct;
   #ifdef LAMPLIGHT
     if(weather==3.)result+=vec3(.94,.435,.135)*texture2D(lamplight,vec2(q.x/192.+.5,coverUV.y)).r;
   #endif
   if(weather==3.){
-    float beam=beamAt(skiP);
-    if(beam>0.){
-      // Let the fine ridges and the walls of a ski cut catch the light
-      // separately. A little scattered light reaches the lee side.
-      vec3 toLamp=normalize(lampOrigin-skiP);
-      float facing=max(0.,dot(N,toLamp));
-      float returnLight=.17+.96*facing/(.31+facing);
-      result+=beam*vec3(.76,.646,.47)*returnLight;
-    }
+    float primary=snowBeam(skiP-lampOrigin,lampAxis,N);
+    float other=snowBeam(skiP-rivalOrigin,rivalAxis,N);
+    // Roll off bright returns when the beams overlap or a flip sweeps
+    // the lamp straight down. Preserve the grain even at close range.
+    float beam=max(primary,other)+.55*min(primary,other);
+    float peak=max(0.,beam-.44);
+    beam=min(beam,.44)+peak/(1.+3.3*peak);
+    result+=vec3(.76,.646,.47)*beam;
   }
   float fine=dot(tiny.rgb,vec3(.12,.076,.166))+.043*rind.a+.042*flake.z;
   float relief=rough*(bank.b*.212+lip.b*.129+lip.a*.061+.025*pack);
@@ -242,9 +203,6 @@ export const snowFragment=`
     result+=shade*west*vis*vec3(.235,.104,.027)*(.34+.66*spec);
   }
 
-  #ifdef VALLEY
-    result*=1.+.134*(.59-crust)*scoured-.103*lee;
-  #endif
   #ifdef ICEFALL
     float sheer=smoothstep(39.,71.,abs(trail.x));
   #else
@@ -261,44 +219,73 @@ export const snowFragment=`
     vec4 gritRock=mineral(p*1.15,weight);
     float breakage=.53*mass.x+.41*strata.w+.31*ledge.x+.24*gritRock.z;
     float occlusion=clamp(.8+.38*mass.z+.34*strata.g+.27*ledge.w,.36,1.22);
-    #ifdef VALLEY
-      vec3 face=normalize(skiN+.36*strata.xyz+.19*ledge.xyz+.092*gritRock.xyz);
-      float dark=smoothstep(.31,.54,1.-face.y+breakage);
-      float ridgeLight=shade*clamp(dot(face,L)*1.27+.08,0.,1.);
-      float grain=clamp(.86+.51*strata.z+.54*ledge.y+.42*gritRock.r,.23,1.53);
-      vec3 stone=(ambient*vec3(.36,.295,.25)+sun*ridgeLight*.22)*grain;
-      vec3 cover=ambient*(.81+.31*face.y)+sun*ridgeLight*vis;
-      vec3 crag=mix(cover,stone,dark)*occlusion;
-    #else
-      // The cliff faces rise a hundred metres. Expose broken foliation
-      // here, with snow collecting on its upward-facing edges.
-      vec3 slabN=normalize(cross(dFdx(skiP),dFdy(skiP)));
-      vec4 fleck=mineral(p*vec3(2.65,3.21,2.23)+.34*gritRock.zxy,weight);
-      vec3 chips=normalize(.72*skiN+.28*slabN+.56*strata.xyz+.55*ledge.xyz+.32*gritRock.xyz+.27*fleck.xyz);
-      float firstLight=clamp(dot(chips,L)*1.39+.074,.0,1.);
-      float exposed=smoothstep(.18,.48,chips.y+.34*mass.x+.41*strata.w+.38*ledge.z+.26*gritRock.w);
-      float crack=smoothstep(.23,.51,abs(.75*strata.g+.5*ledge.b+.32*gritRock.a));
-      float granules=clamp(.91+.71*ledge.w+.51*gritRock.g+.46*strata.z+.61*fleck.r-.38*crack,.27,1.5);
-      vec3 slate=granules*(ambient*vec3(.34,.30,.284)+sun*vec3(.27,.25,.22)*firstLight*shade);
-      vec3 chalk=ambient+sun*shade*vis*firstLight;
-      vec3 crag=mix(slate,chalk,exposed)*occlusion;
-    #endif
+    // The cliff faces rise a hundred metres. Expose broken foliation
+    // here, with snow collecting on its upward-facing edges.
+    vec3 slabN=normalize(cross(dFdx(skiP),dFdy(skiP)));
+    vec4 fleck=mineral(p*vec3(2.65,3.21,2.23)+.34*gritRock.zxy,weight);
+    vec3 chips=normalize(.72*skiN+.28*slabN+.56*strata.xyz+.55*ledge.xyz+.32*gritRock.xyz+.27*fleck.xyz);
+    float firstLight=clamp(dot(chips,L)*1.39+.074,.0,1.);
+    float exposed=smoothstep(.18,.48,chips.y+.34*mass.x+.41*strata.w+.38*ledge.z+.26*gritRock.w);
+    float crack=smoothstep(.23,.51,abs(.75*strata.g+.5*ledge.b+.32*gritRock.a));
+    float granules=clamp(.91+.71*ledge.w+.51*gritRock.g+.46*strata.z+.61*fleck.r-.38*crack,.27,1.5);
+    vec3 slate=granules*(ambient*vec3(.34,.30,.284)+sun*vec3(.27,.25,.22)*firstLight*shade);
+    vec3 chalk=ambient+sun*shade*vis*firstLight;
+    vec3 crag=mix(slate,chalk,exposed)*occlusion;
     #ifdef ICEFALL
-      // Blue transmission in steep ice, white powder on the upper shelves.
-      // Sediment bands follow the bed, independent of the joint direction.
+      // The hanging glaciers flow across the valley. Project the joints
+      // along each exposed face and let the bedding follow the slope.
       if(iceDepth>.001){
-        vec2 plane=vec2(q.y+.59*q.x,p.y)+.86*mass.rg;
-        vec4 fracture=grit(plane*vec2(.42,.089)+.39*strata.yz+.22*ledge.xw);
-        vec4 ribbon=grit(plane*vec2(.19,1.4)+.78*mass.xy+.95*fracture.zw);
-        float fissure=1.-smoothstep(.01,.067,abs(fracture.x+.12*ledge.z+.08*gritRock.y+.035*fleck.g));
-        fissure*=smoothstep(-.22,.21,fracture.y+.41*mass.y+.24*strata.x);
-        float band=1.-smoothstep(.03,.097,abs(ribbon.a-.07*ledge.w));
-        float glaze=smoothstep(.16,.51,1.-chips.y+breakage*.91);
-        vec3 blue=vec3(.34,.693,.826)+.28*strata.r+.34*ledge.r+.11*ribbon.x;
-        vec3 translucence=max(blue,vec3(.15,.41,.52))*(ambient+sun*shade*firstLight*.88)+vec3(.04,.14,.15)*ambient;
-        vec3 serac=translucence*(1.-.52*fissure+.13*band+.39*fracture.w+.29*gritRock.w+.31*fleck.b);
+        float side=sign(trail.x);
+        vec2 plane=vec2(q.y+.53*side*q.x+.083*skiP.y,skiP.y-.26*q.y+.099*side*q.x);
+        vec2 warp=3.4*mass.rg+.51*strata.zy+.088*ledge.xw;
+        float span=max(length(dFdx(skiP)),length(dFdy(skiP)));
+        float fineIce=1.-smoothstep(.073,.47,span);
+        vec4 fault=texture2D(iceWall,(plane+warp)/vec2(94.,128.),.98-.43*fineIce);
+        vec4 shard=texture2D(iceWall,(plane-.7*warp+vec2(-.27,.23)*plane.yx)/vec2(26.,43.),1.);
+        vec4 ribbon=grit(plane*vec2(.19,1.45)+.84*mass.xy+.43*strata.yz);
+        float cavity=clamp(fault.b+.31*shard.b-.126,0.,1.);
+        float rim=fault.a+.38*shard.a;
+        vec2 bend=(fault.rg-.5)+(.14+.16*fineIce)*(shard.rg-.5);
+        vec3 offset=vec3(side*(.53*bend.x+.099*bend.y),bend.y+.083*bend.x,bend.x-.26*bend.y);
+        vec3 wallN=normalize(.73*skiN+.27*slabN+.17*strata.xyz+.15*ledge.xyz);
+        vec3 face=normalize(wallN+(1.25+.35*fineIce)*(offset-wallN*dot(wallN,offset))+.042*fleck.zxy);
+        float light=clamp(dot(face,L)*1.28+.09,0.,1.);
+        // Clear blue cores, compressed cloudy bands and crushed white
+        // ice along the sun-facing lip. A deep split admits less sky.
+        // Follow a short refracted ray to a second layer of trapped air.
+        // Only the buried layer moves relative to the surface fractures.
+        vec3 inside=refract(ray,wallN,.76);
+        vec2 shift=vec2(inside.z+.53*side*inside.x,inside.y-.26*inside.z);
+        vec2 bed=plane+warp*.61+shift*(.94+.86*mass.x);
+        vec4 buried=texture2D(iceWall,bed/vec2(61.,83.)+.394,1.35);
+        float pockets=(buried.a-.72*buried.b)*(.31+.37*mass.r);
+        float band=.29*strata.r+.22*ledge.r+.19*ribbon.x+.18*gritRock.g+.15*fleck.b;
+        float milk=smoothstep(-.25,.74,band+.46*rim-.44*cavity+.073+pockets);
+        vec3 blue=mix(vec3(.073,.397,.66),vec3(.735,.926,.995),milk);
+        vec3 sky=ambient*vec3(.89,1.15,1.03);
+        vec3 glow=vec3(.009,.096,.11)*(.42+.58*vis)*(weather==3.?.29:1.);
+        vec3 serac=(blue*(sky+sun*shade*light)+glow)*(1.-.6*cavity+.12*rim+.3*band);
+        // Reflections increase at grazing angles. Suppress small glints
+        // where a pixel covers more than one fracture.
+        float fresnel=pow(1.-clamp(dot(face,-ray),0.,1.),4.);
+        vec3 bounce=reflect(ray,face);
+        float shine=pow(max(dot(bounce,L),0.),23.);
+        float clear=(1.-cavity)*(.41+.53*fineIce);
+        serac+=sky*fresnel*(.33+.21*milk)+sun*shade*.71*shine*clear;
+        if(weather==3.){
+          // A rough facet reflects a band of the night sky, blurring
+          // individual streamers but retaining the motion of the arc.
+          float height=bounce.y-.185-.04*sin(4.*bounce.x+skiTime*.033);
+          float arc=(1.-smoothstep(.018,.29,abs(height)))*smoothstep(-.08,.74,-bounce.z);
+          vec3 veil=mix(vec3(.004,.16,.095),vec3(.077,.017,.142),smoothstep(.04,.24,height));
+          serac+=clear*(veil*arc+vec3(.013,.043,.087)*smoothstep(-.16,.48,bounce.y));
+        }
+        float glaze=smoothstep(.19,.61,1.-chips.y+breakage*.83+.24*cavity-.21*rim);
         vec3 frozen=mix(chalk,serac,glaze);
-        crag=mix(crag,frozen*occlusion,smoothstep(.02,.64,iceDepth));
+        // Windblown snow fills recesses between rock and the glacier toe.
+        float drift=smoothstep(.002,.098,iceDepth)*(1.-smoothstep(.22,.49,iceDepth));
+        crag=mix(crag,chalk*occlusion,drift*(.48+.43*skiN.y));
+        crag=mix(crag,frozen*occlusion,smoothstep(.06,.56,iceDepth));
       }
     #endif
     float blend=smoothstep(.08,.32,1.-skiN.y+.18*breakage)*rough*sheer;

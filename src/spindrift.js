@@ -38,7 +38,7 @@ function turbulence(){
 // seen at eye level. Recycle only outer cells as the rider moves.
 export function spindrift(group,world){
   const compact=globalThis.matchMedia?.('(pointer:coarse)').matches
-  const bands=world.freeride ? [4.6,12,42] : [4.6,12]
+  const bands=[4.6,12]
   const shadow=group.parent?.userData.shadowAt
   const steps=compact ? 12 : 18
   const block=(steps+1)*2,count=64*bands.length*block
@@ -139,9 +139,6 @@ export function spindrift(group,world){
         vec3 crossAxis=support.x*span.xyz+support.y*up;
         float d=length(p-cameraPosition);
         alpha*=smoothstep(1.+wind.x*3.,3.4+wind.x*8.,d);
-        // The largest puffs fade out where the finer gusts take over.
-        float wide=smoothstep(1.8,3.2,wind.x);
-        alpha*=mix(1.,.56*smoothstep(28.,72.,d),wide);
         alpha*=power*wind.z*(.62+.29*pulse);
         p+=crossAxis*uv.y;
         st=uv;
@@ -191,7 +188,7 @@ export function spindrift(group,world){
     if(mode!==weather){
       weather=mode
       if(shadow)for(const cell of origins)cell.set(Infinity,Infinity)
-      power.value=(world.freeride ? 1 : .44)*[.87,.76,.94,.36][mode]
+      power.value=.44*[.87,.76,.94,.36][mode]
       tint.value.setHex([0xffffff,0xffebce,0xf6fbff,0xccf0ff][mode])
       shade.value.setHex([0x7497c5,0x887da1,0x8ca1bc,0x5276a9][mode])
     }

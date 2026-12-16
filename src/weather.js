@@ -1,13 +1,6 @@
 import * as T from 'three'
 import {random} from './world.js'
-
-// Integrate the prevailing crosswind analytically. The shader uses the
-// derivative for shutter trails, so a gust changes both position and streak.
-export function crosswind(t,offset,wind){
-  const a=.53*t,b=1.27*t+.58,c=.41*t-1.6
-  offset.set(2.4*t+2.36*Math.sin(a)+.54*Math.sin(b),0,.58*t+1.64*Math.sin(c))
-  wind.set(2.4+2.36*.53*Math.cos(a)+.54*1.27*Math.cos(b),0,.58+1.64*.41*Math.cos(c))
-}
+import {crosswind} from './wind.js'
 
 // Three overlapping volumes share a single draw. Near flakes are sparse,
 // soft and quick to pass. Fine, slow-moving snow fills the distant air.
@@ -146,9 +139,10 @@ export function flakes(scene,sun){
   scene.add(snow)
 
   // Camera orientation is available once Three has updated its matrices.
-  const rotation=new T.Quaternion(),previous=new T.Quaternion()
+  const rotation=new T.Quaternion(),previous=new T.Quaternion(),still=new T.Vector3()
   let rendered=-Infinity,liveTime=-Infinity
   snow.onBeforeRender=(_renderer,_scene,camera)=>{
+    if(uniforms.spin.value===still)return
     const t=uniforms.t.value,dt=t-rendered
     if(dt===0)return
     rendered=t
@@ -166,22 +160,28 @@ export function flakes(scene,sun){
   return (weather,t,res,eye,shelter=0,photo=false)=>{
     // On clear nights the headlamp already lights airborne ice crystals.
     if(weather===3){snow.visible=false;return}
-    const dt=t-liveTime
-    // Scrubbing and aperture samples must not depend on the previous lens.
-    let cut=photo||!snow.visible||weather!==uniforms.weather.value||dt<=0||dt>.15
-    if(!cut){
-      velocity.subVectors(eye,last).divideScalar(dt)
-      cut=velocity.lengthSq()>65*65
+    // The shutter freezes the lens, not the flakes. Keep the last live
+    // camera sample intact through every orbit, seek and aperture pass.
+    uniforms.motion.value=photo?still:motion
+    uniforms.spin.value=photo?still:spin
+    if(!photo){
+      const dt=t-liveTime
+      let cut=!snow.visible||weather!==uniforms.weather.value||dt<0||dt>.15
+      if(!cut&&dt>0){
+        velocity.subVectors(eye,last).divideScalar(dt)
+        cut=velocity.lengthSq()>65*65
+        if(!cut)motion.lerp(velocity,1-Math.exp(-dt*18))
+      }
+      if(cut||dt===0&&!eye.equals(last)){
+        motion.set(0,0,0);spin.set(0,0,0);rendered=-Infinity
+      }
+      liveTime=t
+      last.copy(eye)
     }
-    if(cut){
-      motion.set(0,0,0);spin.set(0,0,0);rendered=-Infinity
-    }else motion.lerp(velocity,1-Math.exp(-dt*18))
     // As the buffer shrinks, trim the far-only tail before the mixed layers.
     const storm=weather===2
     geom.setDrawRange(0,storm?Math.min(count,8000+12*res):weather===0?4400:3000)
     snow.visible=true
-    liveTime=photo?-Infinity:t
-    last.copy(eye)
     crosswind(t,offset,wind)
     if(!storm){
       offset.multiplyScalar(.64)

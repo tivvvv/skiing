@@ -1,15 +1,27 @@
-import {clamp} from './world.js'
+import {clamp,takeoff,launchLead} from './world.js'
+import {turnLine} from './turnline.js'
 import {gateGuide} from './guide.js'
 
 // Bake the route once at map scale. The moving crop below keeps line widths
 // constant without tracing the entire mountainside on every animation frame.
 export function routeMap(world,ctx){
-  const free=world.freeride,sx=free?.84:2.64,sy=free?1.28:2.1
-  const forecast=free?null:gateGuide(world)
+  const sx=2.64,sy=2.1
+  const forecast=gateGuide(world)
   const atlas=document.createElement('canvas')
-  atlas.width=free?512:384;atlas.height=Math.ceil(world.length*sy)+40
+  atlas.width=384;atlas.height=Math.ceil(world.length*sy)+40
   const paper=atlas.getContext('2d')
   const X=x=>atlas.width/2+x*sx,Y=s=>20+(world.length-s)*sy
+  // An early turn belongs at the painted entry. Putting it beside the
+  // distant gate covers the amber correction arrow until after takeoff.
+  const turns=[]
+  for(const gate of world.gates){
+    const mark=turnLine(world,gate)
+    if(!mark)continue
+    const {side,lead}=mark
+    const s=gate.s-(lead??0)
+    const cue=lead?X(world.center(s)-side*world.width(s))-side*8:X(gate.x-side*gate.r)-side*28
+    turns.push({s,side,cue,row:Y(s),size:mark.entryOnly?1.36:1})
+  }
   const rows=[]
   for(let s=0;s<world.length;s+=4)rows.push(s)
   rows.push(world.length)
@@ -20,44 +32,30 @@ export function routeMap(world,ctx){
     }
   }
   paper.beginPath();line(-1);line(1,true);paper.closePath()
-  paper.fillStyle=free?'#112e4f8a':'#0f25469c'
+  paper.fillStyle='#0f25469c'
   paper.fill()
   paper.clip()
-  if(free){
-    // Trace constant-elevation contours through the actual bowl. A contour
-    // bends into hollows, and tight spacing identifies the steeper sections.
-    const step=22,columns=19
-    const levels=new Map(),heights=new Float32Array(columns)
-    paper.beginPath()
-    for(const s of rows){
-      const c=world.center(s),w=world.width(s)
-      for(let i=0;i<columns;i++){
-        const x=c+(i*2/(columns-1)-1)*w
-        const h=world.height(x,s),last=heights[i]
-        heights[i]=h
-        if(!s||h>=last||Math.floor(h/step)===Math.floor(last/step))continue
-        const z=Math.floor(last/step)*step
-        const t=(last-z)/(last-h)
-        if(!levels.has(z))levels.set(z,[])
-        levels.get(z)[i]=[X(x),Y(s-4+4*t)]
-      }
-    }
-    for(const line of levels.values()){
-      for(let i=1;i<line.length;i++){
-        if(!line[i-1]||!line[i]||Math.abs(line[i][1]-line[i-1][1])>58)continue
-        paper.moveTo(...line[i-1]);paper.lineTo(...line[i])
-      }
-    }
-    paper.strokeStyle='#d8ffff78';paper.lineWidth=2.5;paper.stroke()
-  }
   for(const side of [-1,1]){
     paper.beginPath();line(side);paper.strokeStyle='#eefaffb3'
     paper.lineWidth=4;paper.stroke()
   }
   paper.beginPath();line(0)
-  paper.strokeStyle=free?'#e9f5ffc9':'#ffffff83'
+  paper.strokeStyle='#ffffff83'
   paper.lineWidth=3
-  paper.setLineDash(free?[12,10]:[8,9]);paper.stroke()
+  paper.setLineDash([8,9]);paper.stroke()
+  paper.setLineDash([])
+  // Put the orange chevrons under the forecast line and gate symbols.
+  // The piste curves between the painted tip and the crest. Anchor both
+  // coordinates at the tip, keeping the arms large enough to read.
+  paper.lineJoin=paper.lineCap='round'
+  for(let k=0,s=takeoff.first;s<world.length-80;s+=takeoff.spacing,k++){
+    const tip=s-launchLead(world,s)
+    const x=X(world.center(tip)+takeoff.offset(k)),y=Y(tip)
+    paper.beginPath()
+    paper.moveTo(x-16,y+12);paper.lineTo(x,y);paper.lineTo(x+16,y+12)
+    paper.lineWidth=11;paper.strokeStyle='#11233e';paper.stroke()
+    paper.lineWidth=6;paper.strokeStyle='#ffab4f';paper.stroke()
+  }
   const fade=ctx.createLinearGradient(0,0,0,500)
   fade.addColorStop(0,'transparent');fade.addColorStop(.13,'white')
   fade.addColorStop(.82,'white');fade.addColorStop(1,'transparent')
@@ -130,16 +128,26 @@ export function routeMap(world,ctx){
       ctx.fillStyle=color;ctx.fill()
     }
   }
-  return (p,input)=>{
+  return (p,input,rival)=>{
     // Look into the bend while keeping a skier in the verge on the map.
-    const centre=free?world.center(p.s):clamp(world.center(p.s+32),p.x-50,p.x+50)
+    const centre=clamp(world.center(p.s+32),p.x-50,p.x+50)
     const x=160-X(centre),y=404-Y(p.s)
     ctx.clearRect(0,0,320,500)
     ctx.save();ctx.translate(x,y)
     ctx.drawImage(atlas,0,0)
     ctx.lineCap=ctx.lineJoin='round'
-    const guide=forecast?.(p,input)
+    const guide=forecast(p,input)
     if(guide?.line.length)preview(p,guide)
+    for(const {s,side,cue,row,size} of turns){
+      if(p.s>=s||row+y<0)continue
+      const dx=side*size,h=11*size
+      ctx.beginPath()
+      ctx.moveTo(cue-10*dx,row-h);ctx.lineTo(cue+2*dx,row-h)
+      ctx.lineTo(cue+12*dx,row);ctx.lineTo(cue+2*dx,row+h)
+      ctx.lineTo(cue-10*dx,row+h);ctx.lineTo(cue,row);ctx.closePath()
+      ctx.strokeStyle='#081f36';ctx.lineWidth=6;ctx.stroke()
+      ctx.fillStyle='#d2ff21';ctx.fill()
+    }
     for(let i=p.passed;i<world.gates.length;i++){
       const gate=world.gates[i],row=Y(gate.s)
       if(row+y<0)break
@@ -159,17 +167,21 @@ export function routeMap(world,ctx){
     ctx.beginPath()
     for(const point of path)ctx.lineTo(X(point.x),Y(point.s))
     ctx.strokeStyle='#ff7035';ctx.lineWidth=6;ctx.stroke()
-    if(free){
+    ctx.beginPath()
+    for(const point of path){
+      if(point.edge)ctx.lineTo(X(point.x),Y(point.s))
+      else ctx.moveTo(X(point.x),Y(point.s))
+    }
+    ctx.strokeStyle='#6cfff1';ctx.lineWidth=8;ctx.stroke()
+    if(rival){
+      const cx=X(rival.x),cy=Y(rival.s)
       ctx.beginPath()
-      for(const point of path){
-        if(point.edge)ctx.lineTo(X(point.x),Y(point.s))
-        else ctx.moveTo(X(point.x),Y(point.s))
-      }
-      ctx.strokeStyle='#6cfff1';ctx.lineWidth=8;ctx.stroke()
+      ctx.moveTo(cx,cy-16);ctx.lineTo(cx+14,cy);ctx.lineTo(cx,cy+16);ctx.lineTo(cx-14,cy);ctx.closePath()
+      ctx.fillStyle='#47ffde';ctx.fill();ctx.strokeStyle='#032d47';ctx.lineWidth=4;ctx.stroke()
     }
     ctx.translate(X(p.x),Y(p.s))
-    ctx.rotate(free?p.yaw:Math.atan2(sx*Math.sin(p.yaw),sy*Math.cos(p.yaw)))
-    if(!free)ctx.scale(.84,.84)
+    ctx.rotate(Math.atan2(sx*Math.sin(p.yaw),sy*Math.cos(p.yaw)))
+    ctx.scale(.84,.84)
     ctx.beginPath();ctx.moveTo(0,-28);ctx.lineTo(18,14);ctx.lineTo(0,8);ctx.lineTo(-18,14);ctx.closePath()
     ctx.fillStyle='#ff501c';ctx.fill();ctx.lineWidth=5;ctx.strokeStyle='#fff';ctx.stroke()
     ctx.restore()

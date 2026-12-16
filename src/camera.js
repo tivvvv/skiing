@@ -26,7 +26,7 @@ function gloveRig(root){
     return {s,upper:part('sleeve'),arm:part('forearm'),hand:part('glove'),pole:part('pole')}
   })
   const view=new T.Matrix4(),local=new T.Matrix4(),up=new T.Vector3(0,1,0)
-  const level=new T.Quaternion()
+  const level=new T.Quaternion(),natural=new T.Quaternion()
   const wrist=new T.Vector3(),shoulder=new T.Vector3(),elbow=new T.Vector3(),axis=new T.Vector3()
   const tip=new T.Vector3()
   function span(part,a,b){
@@ -35,7 +35,7 @@ function gloveRig(root){
     part.scale.y=axis.length()/.3
     part.quaternion.setFromUnitVectors(up,axis.normalize())
   }
-  return (camera,p)=>{
+  return (camera,p,release)=>{
     camera.updateMatrixWorld()
     view.multiplyMatrices(camera.matrixWorldInverse,root.matrixWorld)
     local.copy(view).invert()
@@ -67,6 +67,10 @@ function gloveRig(root){
       elbow.z+=.227
       wrist.applyMatrix4(local)
       elbow.applyMatrix4(local)
+      if(release){
+        wrist.lerp(hand.position,release)
+        elbow.lerp(upper.position,release)
+      }
       if(!p.board){
         // Reframe the hands for the wider lens without moving either tip
         // away from its contact point or stretching the pole.
@@ -79,11 +83,13 @@ function gloveRig(root){
       span(upper,elbow,shoulder)
       hand.position.copy(wrist)
       if(p.board){
+        if(release)natural.copy(hand.quaternion)
         hand.quaternion.copy(level)
         hand.rotateX(.55+.18*s*p.carve)
         hand.rotateY(s*.41)
         hand.rotateZ(s*1.26-.31*p.carve)
         hand.rotateX(.53)
+        if(release)hand.quaternion.slerp(natural,release)
       }
     }
   }
@@ -153,16 +159,20 @@ function above(y,floor,room){
   return max(y,floor)+overlap*overlap/(4*room)
 }
 
+function performing(p){
+  return !p.idle&&!!(p.trickName||p.flip||p.spin||p.fold||p.grab)
+}
+
 export function cameraRig(camera,world,root,houses=[]){
   const helmet=root.getObjectByName('helmet'),mask=visor(root),hands=gloveRig(root)
-  const anchor=new T.Vector3(),offset=new T.Vector3()
+  const anchor=new T.Vector3(),offset=new T.Vector3(),visorEye=new T.Vector3()
   const h=world.height
   // Aim along the run, even when a turn points the preview samples past
   // the reset margin onto a high ice wall or over the lip of a bowl.
   // Camera clearance still uses the actual surface at the lens.
   const bed=world.pisteBed??h
   let yaw,swing,slope,lean,lift,speed,gaze,tracking
-  let pitchAim,lastWide,aspect
+  let pitchAim,lastMode,aspect,action,acting,firstPerson
   let tuck,lastImpact,shock,age
   const arm={bias:0,pull:0}
   function reset(p){
@@ -172,20 +182,43 @@ export function cameraRig(camera,world,root,houses=[]){
     gaze=p.yaw;tracking=false
     tuck=p.tuck;lastImpact=p.impact;age=shock=0
     pitchAim=undefined
+    acting=performing(p)
+    action=acting?1:0
+    firstPerson=false
   }
   function update(p,mode,transition,time,dt,width,height){
-    const menu=p.idle,fp=!menu&&mode===2,wide=!menu&&mode===1
+    const menu=p.idle,helmetMode=!menu&&mode===2,wide=!menu&&mode===1
     const tall=width<height*.92
-    const f=smooth(transition),tour=sin(time*.19)*.029
+    const f=helmetMode?1:smooth(transition),tour=sin(time*.19)*.029
+    // Follow the flight path, never the rotating head. A shorter boom
+    // makes the trick legible. Hold it through the landing before easing
+    // back into the selected lens, even if several tricks are chained.
+    const performingNow=performing(p)
+    // The request or touchdown can fall between rendered frames.
+    // Account only for the part of this frame after the simulation event.
+    const event=performingNow?p.trickAt:p.trickLandedAt
+    const span=acting!==performingNow&&event>=0?clamp(p.time-event,0,dt):dt
+    action=menu?0:clamp(action+span*(performingNow?3.1:-1.84))
+    acting=performingNow
+    const view=smooth(action*(helmetMode?1.11:1))
+    const fp=helmetMode&&!view
+    firstPerson=helmetMode&&view<.075
     // Read the fall line across the next second of travel. A single
     // point hitting a kicker used to nod the camera before the jump.
+    // The boots can glance off a trunk in one tick. Let the gaze catch
+    // up over the following turn instead of snapping to that tangent.
+    const collision=p.collision
+    const since=collision?max(0,p.time-collision.at):0
+    const lag=collision?1-smooth((since+.016)/(helmetMode?.165:.21)):0
+    const bearing=lag?p.yaw+lag*(collision.yaw-p.yaw):p.yaw
+    const turn=lag?p.turn+lag*(collision.turn-p.turn):p.turn
     const look=9+min(19,p.speed*.58)
-    const dx=sin(p.yaw)*look,ds=cos(p.yaw)*look
+    const dx=sin(bearing)*look,ds=cos(bearing)*look
     const near=bed(p.x-dx*.19,p.s-ds*.19)+bed(p.x+dx*.19,p.s+ds*.19)
     const far=bed(p.x+dx*.72,p.s+ds*.72)+bed(p.x+dx*1.28,p.s+ds*1.28)
     const profile=atan((far-near)*.5/look)
     // The trailing arm lags behind the gaze as the athlete changes edge.
-    yaw=ease(yaw,p.yaw*.75,4.6,dt)
+    yaw=ease(yaw,bearing*.75,4.6,dt)
     swing=ease(swing,yaw,5.4,dt)
     slope=ease(slope,profile,4.2,dt)
     lean=ease(lean,p.carve*(1-clamp(2*p.air)*.84),5,dt)
@@ -204,12 +237,14 @@ export function cameraRig(camera,world,root,houses=[]){
       }
       lastImpact=p.impact
     }
-    gaze=ease(gaze,.96*p.yaw+.089*p.turn*clamp(p.speed*.2)+.045*lean,11,dt)
+    gaze=ease(gaze,.96*bearing+.089*turn*clamp(p.speed*.2)+.045*lean,11,dt)
 
     const eye=camera.position
     let pitch,heading,roll
-    mask(fp)
-    if(fp){
+    mask(firstPerson)
+    const visorPitch=.94*slope-.237-.016*clamp(lift)
+    const visorFov=89.5+speed*3+(tall?7:0)
+    if(helmetMode){
       // Filter only the relative helmet motion. Filtering the downhill
       // translation as well would put the eyes several metres behind.
       helmet.getWorldPosition(anchor).sub(root.position)
@@ -218,18 +253,30 @@ export function cameraRig(camera,world,root,houses=[]){
       anchor.x-=shift*sin(p.boardYaw)
       anchor.z+=shift*cos(p.boardYaw)
       anchor.y+=.094-shift*tan(slope)
+      if(performingNow)anchor.set(0,1.36,0)
       offset.lerp(anchor,tracking?1-Math.exp(-dt*15):1)
-      eye.copy(root.position).add(offset)
-      eye.y=max(eye.y,h(eye.x,-eye.z)+.83)
+      visorEye.set(p.x,p.y-p.sink,-p.s).add(offset)
+      visorEye.y=max(visorEye.y,h(visorEye.x,-visorEye.z)+.83)
+    }
+    if(fp){
+      pitchAim=undefined
+      eye.copy(visorEye)
       heading=gaze
-      pitch=.94*slope-.237-.016*clamp(lift)
+      pitch=visorPitch
       roll=-lean*.072
-      camera.fov=89.5+speed*3+(tall?7:0)
+      camera.fov=visorFov
     }else{
       heading=tour*(1-f)+(yaw+lean*.052)*f
       let boom=tour*(1-f)+swing*f
       heading=boom+followLead(heading-boom,width/height)
       const narrow=smooth((.94-width/height)/.48)
+      // Look slightly across the right-hand edge to reveal the grab.
+      if(helmetMode)boom=heading=gaze-.083
+      else{
+        const side=(wide?.065:.105)*view
+        boom-=side
+        heading-=side
+      }
       // Drop closer to the passing snow in a fast tuck. Keep the arm
       // length and lens independent so the athlete stays the same size.
       const rush=wide?0:smooth((speed-.36)/.64)*tuck*(1-.82*narrow)
@@ -238,10 +285,21 @@ export function cameraRig(camera,world,root,houses=[]){
       // skier. A phone has a wider vertical lens, so shorten the arm to
       // keep the hands and board legible through the same turn.
       const follow=9.15+speed*3.9-narrow*(3.48+speed*2.53)
+      // On wide screens, ease the retreat to a stop as the lens opens.
+      // Keep the eye height so the next gate remains visible over the
+      // skier's shoulders.
+      const pull=wide||helmetMode?0:1.95*speed*speed*smooth((width/height-.96)/.5)
       const overlook=14.3+speed*4.4-narrow*3.5
-      let back=dist+((wide?overlook:follow)-dist)*f
-      const cut=tracking||pitchAim===undefined||wide!==lastWide||aspect!==width/height
+      let back=dist+((wide?overlook:follow-pull)-dist)*f
+      const cut=pitchAim===undefined||mode!==lastMode||aspect!==width/height
       let rise=wide?5.2+speed*.7:2.35+speed*.69-narrow*.35-.77*rush
+      if(helmetMode){
+        back=4.24+.34*narrow
+        rise=2.06+.1*speed
+      }else{
+        back*=1-(wide?.146:.2)*view
+        rise*=1-.086*view
+      }
       if(!menu&&houses.length){
         if(cut)arm.bias=arm.pull=0
         if(cut||dt>0)clearLodges(houses,p,boom,back,arm,dt,cut)
@@ -258,7 +316,10 @@ export function cameraRig(camera,world,root,houses=[]){
       const liftShare=.66
       eye.set(p.x-sin(boom)*back,p.y+y-p.air+lift*liftShare,-p.s+cos(boom)*back)
       const free=eye.y,ground=h(eye.x,-eye.z)
-      eye.y=menu?max(eye.y,ground+.7):above(eye.y,ground+1.07,1.17)
+      // Leave the low start view without stepping up to the chase
+      // clearance on the very first frame of the run.
+      const departure=menu?0:smooth(transition/.65)
+      eye.y=departure?above(eye.y,ground+.7+.37*departure,1.17*departure):max(eye.y,ground+.7)
       // Keep the sight line clear of convex shoulders and jump lips,
       // including those between the camera and the skier.
       if(!menu){
@@ -273,11 +334,11 @@ export function cameraRig(camera,world,root,houses=[]){
       // crossing. Open the lens progressively on phones; keep a gradual
       // change in perspective as the skier picks up speed.
       const lens=wide?58+speed*6:54+speed*9
-      camera.fov=(tall?61:48)*(1-f)+(lens+narrow*(wide?14:19-2*speed))*f
+      camera.fov=helmetMode?76+8*narrow:(tall?61:48)*(1-f)+(lens+narrow*(wide?14:19-2*speed))*f
       // Ease out the extra landing room without a hard stop at one metre.
       // Match the boom's share of filtered lift so its delayed descent
       // doesn't tip the lens down and back up at touchdown.
-      const foot=(wide?.274:.23)+.036*speed+.046*(1-Math.exp(-1.25*lift))+narrow*.026+.021*rush
+      const foot=helmetMode?.345:(wide?.274:.23)+.036*speed+.046*(1-Math.exp(-1.25*lift))+narrow*.026+.021*rush+.051*view
       // On a convex lip let the boots slide lower before rotating the
       // whole view. Limit this freedom on steep or narrow passages.
       const room=back*.12
@@ -287,16 +348,34 @@ export function cameraRig(camera,world,root,houses=[]){
       // Leave collision clearance immediate. Only the pitch absorbs the
       // last short bump, and a change of framing starts on its own target.
       pitchAim=cut?aim:ease(pitchAim,aim,10,dt)
-      lastWide=wide;aspect=width/height
+      lastMode=mode;aspect=width/height
       pitch=(tall?-.39:-.169)*(1-f)+pitchAim*f
       roll=-lean*(wide?.024:.043+.015*rush)*f
+      if(helmetMode&&view<1){
+        // Pass above the shell on the way out, then settle behind it.
+        eye.lerp(visorEye,1-view)
+        const arc=.87*(1-Math.exp(-13*view))*(1-view)**2
+        eye.y=max(eye.y+arc,h(eye.x,-eye.z)+.83)
+        heading=gaze+(heading-gaze)*view
+        pitch=visorPitch+(pitch-visorPitch)*view
+        roll=roll*view-lean*.072*(1-view)
+        camera.fov=visorFov+(camera.fov-visorFov)*view
+      }
     }
-    tracking=fp
-    eye.y+=p.hit*(fp?.033:.069)*sin(time*43)
-    camera.rotation.set(pitch,-heading,roll+sin(time*36)*p.hit*(fp?.013:.031),'YXZ')
-    const shift=(tall||fp?0:width/height<1.3?.194:.135)*(1-f)
+    tracking=helmetMode
+    if(collision){
+      // One damped deflection with a smaller rebound. Both start at
+      // zero and depend only on the impact, even on a paused redraw.
+      const kick=collision.strength*(fp?.42:wide?.68:1)*Math.exp(-13*since)
+      eye.y-=kick*.132*sin(34*since)
+      roll+=collision.side*kick*.047*sin(29*since)
+    }
+    camera.rotation.set(pitch,-heading,roll,'YXZ')
+    // Reserve a central lane between both thumbs on small landscapes.
+    const titleSpace=min(width/height<1.3?.194:.135,max(0,width-380)*.0004)
+    const shift=tall||fp?0:titleSpace*(1-f)
     camera.setViewOffset(width,height,-width*shift,0,width,height)
-    if(fp)hands(camera,p)
+    if(firstPerson)hands(camera,p,smooth(view/.075))
   }
-  return {reset,update,reveal:()=>mask(false)}
+  return {reset,update,reveal:()=>mask(false),get firstPerson(){return firstPerson}}
 }

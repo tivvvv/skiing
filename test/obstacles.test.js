@@ -9,6 +9,46 @@ import {forestLayout} from '../src/forest.js'
 const dt=1/120
 const lane={center:()=>0,width:()=>14,height:()=>0,length:100,gates:[]}
 
+test('one contact records the incoming pose, side and actual lost speed through the deflection',()=>{
+  for(const kind of ['tree','lift'])for(const side of [-1,1]){
+    // Both posts are to the right in world space. In the incoming
+    // frame, one lies to the left and one to the right of the boots.
+    const yaw=.68,dx=Math.sin(yaw),ds=Math.cos(yaw)
+    const post={x:20+2*dx+side*.35*ds,s:2*ds-side*.35*dx,r:kind==='lift'?1:.24}
+    if(kind==='lift')post.kind=kind
+    const {p,step,reset,recover}=createRun(lane,[post])
+    let last=0
+    for(const speed of [4,20,43]){
+      reset()
+      assert.equal(p.collision,null)
+      const input={turn:yaw/1.17}
+      Object.assign(p,{idle:false,x:20,speed,yaw,boardYaw:yaw,steer:input.turn})
+      for(let i=0;i<100&&!p.hit;i++)step(dt,input)
+      const event=p.collision
+      assert.equal(event.at,p.time)
+      assert.equal(event.side,side)
+      assert.equal(event.kind,kind)
+      assert.equal(event.x,post.x)
+      assert.equal(event.s,post.s)
+      assert.ok(Math.abs(event.yaw-yaw)<1e-6)
+      assert.ok(Math.abs(event.slip)<1e-6&&Math.abs(p.slip)>.05)
+      assert.ok(Math.abs(p.speed-event.keep*event.speed)<1e-8)
+      assert.ok(Math.abs(event.strength-Math.min(1,(event.speed-p.speed)/22))<1e-6)
+      assert.ok(event.strength>last)
+      assert.equal(p.impact,event.strength)
+      last=event.strength
+      const initial={...event}
+      for(let i=0;i<50;i++)step(dt,input)
+      assert.equal(p.collision,event)
+      assert.deepEqual(event,initial)
+      if(speed===4)recover()
+      else for(let i=0;i<24;i++)step(dt,input)
+      assert.equal(p.collision,null)
+      assert.equal(p.hit,0)
+    }
+  }
+})
+
 test('a direct porch impact slides along either facade without a second penalty or a skipped gate',()=>{
   for(const sign of [-1,1])for(const board of [false,true]){
     const house=lodgeBoundary(23*sign,10,0)
@@ -42,6 +82,37 @@ test('a direct porch impact slides along either facade without a second penalty 
       assert.equal(p.hits,1)
       assert.equal(p.recoveries,0)
     }
+  }
+})
+
+test('a low-speed head-on stop at a porch permits braking then a slow uphill shuffle',()=>{
+  for(const sign of [-1,1])for(const board of [false,true]){
+    const height=(x,s)=>-.20*s-sign*x*.25
+    const x=26*sign,s=100,house=lodgeBoundary(x,s,height(x,s))
+    const run=createRun({...lane,height,length:300},[house]),{p}=run
+    Object.assign(p,{x,s:94.3,y:height(x,94.3),idle:false,board,speed:3})
+    for(let i=0;i<120&&!p.hit;i++)run.step(dt,{tuck:true})
+    assert.ok(p.hit)
+    assert.equal(p.collision.kind,'lodge')
+    assert.equal(p.collision.side,sign)
+    const front=p.s
+    for(let i=0;i<120;i++)run.step(dt,{tuck:true,brake:true})
+    assert.equal(p.speed,0)
+    const stopped=p.x
+    for(let i=0;i<120;i++)run.step(dt,{tuck:true,brake:true})
+    assert.equal(p.x,stopped)
+    assert.equal(p.stalled,0)
+    for(let i=0;i<15*120&&p.s<s;i++){
+      const prev=p.x
+      run.step(dt,{tuck:true})
+      assert.equal(p.hit,0)
+      if(p.s===front){
+        assert.ok((p.x-prev)*sign<=0)
+        assert.ok(p.speed<1.4)
+      }else assert.ok(Math.abs(p.x-x)>=house.roofWidth+.52-1e-8)
+    }
+    assert.ok(p.s>=s)
+    assert.equal(p.recoveries,0)
   }
 })
 
@@ -90,7 +161,7 @@ test('trunks and lift masts deflect at the swept contact point, including a chor
 })
 
 test('real ski lines clear all three porches and the next trees even during impact protection',()=>{
-  for(const [index,start,hold] of [[0,23.5,1.15],[1,17.3,1.5],[2,29.1,.75],[1,12.25,2.4]]){
+  for(const [index,start,hold] of [[0,21.1,1.55],[0,21.15,1.55],[0,21.6,2.35],[0,23.5,1.15],[1,29.1,.75],[1,29.7,1.15]]){
     const world=course(index)
     const houses=createLodges(new Scene(),world).obstacles
     assert.deepEqual(houses,lodgeSites(world).map(({x,s})=>lodgeBoundary(x,s,world.height(x,s))))

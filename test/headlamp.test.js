@@ -1,8 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {Group,Vector3} from 'three'
+import {Group,Scene,Vector3} from 'three'
 import {aimBeam,beamHaze,createBeam} from '../src/headlamp.js'
-import {createRider} from '../src/rider.js'
+import {createRider,placeRider} from '../src/rider.js'
+import {createRival} from '../src/rival.js'
+import {motionClock} from '../src/motion.js'
 import {course,createRun} from '../src/world.js'
 import {createReplay} from '../src/replay.js'
 
@@ -68,8 +70,106 @@ test('the beam leads an edged turn and aims down to the snow on a jump',()=>{
   assert.ok(axis.y<ground-.09)
 })
 
+test('the reflector follows both rotations on a bank, including the gaze of a tucked skier',()=>{
+  const w=course(1),rider=createRider(),{root}=rider,lamp=root.getObjectByName('headlamp')
+  const beam=createBeam(),p={...pose(),s:134,boardYaw:.22,yaw:.17,turn:.45,carve:.42,
+    speed:23,air:2,jump:1.2,flight:.5}
+  p.y=w.height(p.x,p.s)+p.air
+  const facing=new Vector3(0,0,-1),direction=new Vector3()
+  for(const board of [true,false]){
+    for(const spin of [0,-Math.PI/2,Math.PI]){
+      for(const flip of [0,.5*Math.PI,Math.PI,1.5*Math.PI,2*Math.PI]){
+        Object.assign(p,{board,spin,flip,fold:1,grab:.9})
+        placeRider(root,w.height,p)
+        rider.clearHistory()
+        rider.update(p,0,0)
+        aimBeam(beam,lamp,w,p,root)
+        const axis=beam.lampAxis.value
+        direction.set(axis.x,axis.y,axis.z)
+        facing.set(0,0,-1).transformDirection(lamp.matrixWorld)
+        assert.ok(Math.abs(direction.length()-1)<1e-8)
+        assert.ok(direction.dot(facing)>.75)
+        assert.deepEqual(beam.lampOrigin.value,lamp.getWorldPosition(new Vector3()))
+      }
+    }
+  }
+})
+
+test('a combined trick sweeps the beam about the same tilted axis as the skis',()=>{
+  const world=course(1),root=new Group(),lamp=new Group(),beam=createBeam()
+  const p={...pose(),boardYaw:.38,yaw:.41,turn:.49,carve:.32,s:618,air:3,speed:32}
+  p.y=world.height(p.x,p.s)+p.air
+  lamp.position.set(p.x,p.y+1.3,-p.s)
+  const axis=()=>new Vector3().copy(beam.lampAxis.value)
+  placeRider(root,world.height,p)
+  aimBeam(beam,lamp,world,p,root)
+  const local=axis().applyQuaternion(root.quaternion.clone().invert())
+  for(const sign of [-1,1])for(const flip of [.9,2.67,4.91]){
+    const trick={...p,flip,spin:sign*3.9,cork:sign,fold:1}
+    placeRider(root,world.height,trick)
+    lamp.quaternion.copy(root.quaternion)
+    aimBeam(beam,lamp,world,trick,root)
+    const glass=new Vector3(0,0,-1).transformDirection(lamp.matrixWorld)
+    const expected=local.clone().applyQuaternion(root.quaternion).lerp(glass,.58).normalize()
+    assert.ok(axis().distanceTo(expected)<1e-8)
+  }
+})
+
+test('the two skiers light each other, with an independent beam on a seek, leave and restart',()=>{
+  const scene=new Scene(),world=course(0),player=createRun(world)
+  const beam=scene.userData.beam=createBeam()
+  const rider=createRider(null,null,null,{beam})
+  const rival=createRival(scene,world),clock=motionClock(player,rival.race)
+  const opponent=scene.getObjectByName('rival'),lamp=opponent.getObjectByName('headlamp')
+  function jacket(root){
+    const shader={uniforms:{},vertexShader:'',fragmentShader:'#include <opaque_fragment>'}
+    root.getObjectByName('jacket').material.onBeforeCompile(shader)
+    return shader.uniforms
+  }
+  assert.equal(jacket(rider.root).lampAxis,beam.rivalAxis)
+  assert.equal(jacket(opponent).lampAxis,beam.lampAxis)
+  const haze=scene.getObjectByName('Light in the snow')
+  assert.ok(!haze.visible)
+  Object.assign(player.p,{speed:4,idle:false,weather:3})
+  const shots=new Map()
+  let checked=0,look
+  const sample=()=>[...beam.rivalOrigin.value.toArray(),...beam.rivalAxis.value.toArray()]
+  for(let i=1;i<=360;i++){
+    const p=clock.advance(1/30,{tuck:true,assist:true})
+    rival.update(p,1/30,i/30)
+    assert.ok(haze.visible)
+    assert.equal(beam.lampAxis.value.w,0)
+    assert.deepEqual(beam.rivalOrigin.value,lamp.getWorldPosition(new Vector3()))
+    if(Math.abs(rival.pose.glance)>.82){
+      const glass=new Vector3(0,0,-1).transformDirection(lamp.matrixWorld)
+      assert.ok(glass.dot(beam.rivalAxis.value)>.99)
+      checked++
+      if(i>120)look=i
+    }
+    if(i===look||(i%30===0&&i>=120))shots.set(i,{pose:{...p},expected:sample()})
+  }
+  assert.ok(checked>8&&look)
+  for(const i of [300,120,look,330,270,150]){
+    const {pose,expected}=shots.get(i)
+    rival.seek(pose,i/30)
+    assert.deepEqual(sample(),expected)
+  }
+  rival.update(player.p,0,12)
+  assert.deepEqual(sample(),shots.get(360).expected)
+  rival.seek({...player.p,s:player.p.s+500},12)
+  assert.ok(!haze.visible)
+  rival.seek(player.p,12)
+  assert.ok(haze.visible)
+  rival.reset()
+  assert.ok(!haze.visible)
+  rival.update({...player.p,s:0,weather:0},1/30,13)
+  assert.ok(!haze.visible)
+  rival.dispose()
+  assert.equal(scene.children.length,0)
+})
+
 test('replaying the same pose restores the beam without accumulating drift',()=>{
-  const w=course(3),run=createRun(w),p=run.p,beam=createBeam()
+  const w=course(1),run=createRun(w),p=run.p,beam=createBeam()
   const replay=createReplay(),lamp=new Group()
   function sample(p){
     lamp.position.set(p.x,p.y-p.sink+1.5,-p.s)

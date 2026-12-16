@@ -1,9 +1,11 @@
 import {createHistory} from './history.js'
+import {pitchSpeed} from './obstacles.js'
 import {clamp,smooth} from './world.js'
 
 const duration=8
-const fields=['x','s','y','yaw','boardYaw','speed','air','jump','load','slip','turn',
-  'steer','carve','snowDepth','powder','sink','tuck','back','brake','flow','transition']
+const fields=['x','s','y','yaw','boardYaw','speed','air','jump','pitchSpeed','load','slip','turn',
+  'steer','carve','snowDepth','powder','sink','tuck','sprint','back','brake','flow','transition',
+  'preload','fold','grab','tweak','cork','stumble','absorb','rebound','glance','shoulderCheck','passGuard']
 const allocate=()=>({})
 
 // Store the poses actually shown by the renderer, including its interpolation
@@ -13,6 +15,7 @@ export function createReplay(){
   function record(t,p,transition,flow){
     const frame=frames.add(t,allocate)
     Object.assign(frame,p)
+    frame.pitchSpeed=pitchSpeed(p)
     frame.transition=transition
     frame.flow=flow
     frame.at=t
@@ -35,6 +38,19 @@ export function createReplay(){
     const u=b===a||cut?0:(t-a.at)/(b.at-a.at)
     const p={...a,at:t,riderTime:cut?a.at:t}
     if(u)for(const key of fields)p[key]=a[key]+u*(b[key]-a[key])
+    if(u&&a.skiStance!=null&&b.skiStance!=null)p.skiStance=a.skiStance+u*(b.skiStance-a.skiStance)
+    // Drive the mesh continuously between recorded simulation ticks,
+    // keeping HUD time and the original contact event discrete.
+    if(u&&(a.netTouch||b.netTouch)){
+      p.netTime=a.time+u*(b.time-a.time)
+      if(b.netTouch&&p.netTime>=b.netTouch.at)p.netTouch=b.netTouch
+    }
+    // Completed turns return to zero. Never interpolate a full reverse
+    // revolution when a frame straddles touchdown.
+    if(u)for(const key of ['flip','spin']){
+      const angle=a[key]||0,delta=(b[key]||0)-angle
+      p[key]=angle+u*Math.atan2(Math.sin(delta),Math.cos(delta))
+    }
     // A centred shutter-independent pan is the same whether we approach
     // this frame from the front or the back, or scrub directly to it.
     // A triangular window spreads a sudden deflection across the shot.

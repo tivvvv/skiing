@@ -100,46 +100,38 @@ test('a rider can pivot at rest without gaining speed or turning against the bra
   }
 })
 
-test('a snowboard can restart under forward or rear pressure after braking across a powder slope', () => {
-  const world = course(routes.findIndex(route => route.freeride))
-  for (const assist of [false,true]) for (const input of [{tuck:true},{back:true},{tuck:true,back:true}]) {
+test('a snowboard can restart under forward or rear pressure after braking across a powder bank', () => {
+  for (const index of [0,1]) for (const assist of [false,true]) for (const input of [{tuck:true},{back:true},{tuck:true,back:true}]) {
+    const world = course(index)
     const run = createRun(world)
     const {p} = run
-    Object.assign(p, {board:true, idle:false, speed:4})
-    // Cross the slope where a left turn takes the rider up the side of the bowl.
-    const coast = {...glide, assist}
-    while (p.s < 645 && p.time < 60) run.step(dt, coast)
-    assert.ok(p.s >= 645)
-    advance(run, 1.7, {turn:-1, assist})
-    advance(run, .9, {turn:-1, brake:true, assist})
-    advance(run, .5, {brake:true, assist})
+    const x = world.width(0)+5
+    Object.assign(p, {board:true, idle:false, x, y:world.height(x,0), speed:5, yaw:-.93, boardYaw:-.93})
+    advance(run, 1.6, {turn:-1, brake:true, assist})
     assert.equal(p.speed, 0)
-    assert.ok(p.yaw < -.8)
+    assert.ok(p.yaw < -.8 && p.powder > .9 && p.sink > .15)
     const stopped = p.s
     // A rearward stance leaves the restart to gravity alone.
-    advance(run, input.back ? 10 : 8, {...input,assist})
+    advance(run, 6, {...input,assist})
     assert.ok(p.s > stopped+5 && p.speed > 2)
     assert.equal(p.recoveries, 0)
   }
 })
 
-test('a rearward shift can pivot in deep snow but cannot drive flat ground or release the brake', () => {
-  for (const freeride of [false,true]) {
-    const run = createRun({freeride, center:()=>0, width:()=>20, height:()=>0, length:500, gates:[]})
+test('shifting weight back alone cannot pivot, propel or release the brake on flat ground', () => {
+  for (const x of [0,26]) {
+    const run = flatRun(0, {x,yaw:1})
     const {p} = run
-    Object.assign(p, {idle:false, yaw:1})
     advance(run, 1, {back:true, brake:true})
     assert.equal(p.yaw, 1)
     advance(run, 1, {back:true, tuck:true})
-    if (freeride) assert.ok(p.yaw < .8)
-    else assert.equal(p.yaw, 1)
+    assert.equal(p.yaw, 1)
     assert.equal(p.speed, 0)
     assert.equal(p.s, 0)
     assert.equal(p.pole, 0)
     assert.equal(p.carveMetres, 0)
-    const yaw = p.yaw
     advance(run, .5)
-    assert.equal(p.yaw, yaw)
+    assert.equal(p.yaw, 1)
   }
 })
 
@@ -313,6 +305,23 @@ test('consecutive gates and signed misses use the crossing point and the inner e
   assert.equal(p.miss,0)
 })
 
+test('the two menu slots select the matching mountain, line and gate widths', () => {
+  assert.deepEqual(routes.map(r=>r.level), ['中级','高级'])
+  for (const [index,slug,seed,drop,centre,count,radius] of [
+    [0,'CLOUD RIDGE',31,648,-12.235682472,19,7],
+    [1,'ICEFALL',129,1123,-4.313371043,25,5]
+  ]) {
+    const w = course(index)
+    assert.equal(w.index, index)
+    assert.equal(w.slug, slug)
+    assert.equal(w.seed, seed)
+    assert.equal(w.drop, drop)
+    assert.ok(Math.abs(w.center(500)-centre)<1e-8)
+    assert.equal(w.gates.length, count)
+    assert.ok(w.gates.every(g=>g.r===radius))
+  }
+})
+
 for (const [i, route] of routes.entries()) {
   const world = course(i)
   test(route.slug+' has valid snow heights, vertical drop and gate locations', () => {
@@ -347,7 +356,7 @@ for (const [i, route] of routes.entries()) {
       assert.ok(p.done)
       assert.equal(p.s, world.length)
       assert.equal(p.passed, world.gates.length)
-      if(!route.freeride)assert.ok(p.hits > 0 && p.hits <= p.passed)
+      assert.ok(p.hits > 0 && p.hits <= p.passed)
       const finishTime = p.time
       step(dt, input)
       assert.equal(p.time, finishTime)
@@ -398,21 +407,20 @@ for(const [i,route] of routes.entries()){
     advance(run,160,{assist:true,tuck:true})
     assert.ok(run.p.done && run.p.passed===course(i).gates.length)
     assert.ok(Number.isFinite(run.p.boardYaw))
-    if(!route.freeride)assert.ok(run.p.hits>0)
+    assert.ok(run.p.hits>0)
   })
 }
 
-test('powder lines score only sustained carves, without a gate requirement',()=>{
-  const basin=course(routes.findIndex(r=>r.freeride))
-  assert.equal(basin.gates.length,0)
-  const run=createRun(basin)
-  Object.assign(run.p,{idle:false,speed:18})
+test('the edge distance counts only sustained turns on the powder bank before the first gate',()=>{
+  const w=course(0),x=-w.width(0)-7
+  const run=createRun(w)
+  Object.assign(run.p,{idle:false,speed:18,x,y:w.height(x,0)})
   advance(run,.6)
   assert.equal(run.p.carveMetres,0)
   assert.ok(run.p.sink>0 && run.p.powder>.5)
   advance(run,.68,{turn:1})
   const score=run.p.carveMetres
-  assert.ok(score>0)
+  assert.ok(score>0 && run.p.passed===0)
   advance(run,.45,{brake:true})
   assert.equal(run.p.carveMetres,score)
   run.reset()
@@ -421,7 +429,7 @@ test('powder lines score only sustained carves, without a gate requirement',()=>
 
 test('the edge gauge uses actual loaded arcs, separating turns on release, braking and takeoff',()=>{
   for(const board of [false,true]){
-    const run=createRun(course(3)),{p}=run
+    const run=createRun(course(0)),{p}=run
     Object.assign(p,{idle:false,board,speed:24})
     advance(run,80*dt,{turn:.35})
     assert.ok(p.carving===1 && p.arcMetres>8)
@@ -467,4 +475,52 @@ test('with the same snow depth, a wider board and more speed reduce immersion',(
   }
   for(const board of [true,false])assert.ok(sink(board,5)>sink(board,20)*2)
   for(const speed of [5,20])assert.ok(sink(true,speed)<sink(false,speed))
+})
+
+test('sprint accelerates both kits smoothly without stacking with tuck or losing speed on release',()=>{
+  for(const board of [false,true])for(const speed of [4,20,36]){
+    const solo=flatRun(speed,{board}),both=flatRun(speed,{board}),tuck=flatRun(speed,{board})
+    const p=solo.p
+    solo.step(dt,{sprint:true})
+    assert.ok(p.sprint>0&&p.sprint<.1)
+    advance(solo,1-dt,{sprint:true})
+    advance(both,1,{sprint:true,tuck:true})
+    advance(tuck,1,{tuck:true})
+    assert.ok(p.tuck>.99&&p.sprint>.99)
+    assert.equal(p.speed,both.p.speed)
+    assert.ok(p.speed>tuck.p.speed+.1)
+    const peak=p.speed
+    solo.step(dt,{})
+    assert.ok(Math.abs(p.speed-peak)<.05&&p.sprint>.9)
+    advance(solo,.6)
+    assert.ok(p.sprint<.01)
+    solo.recover()
+    assert.equal(p.sprint,0)
+  }
+})
+
+test('braking, leaning back and impact recovery cannot generate sprint thrust',()=>{
+  for(const input of [{back:true},{brake:true},{tuck:true}]){
+    const hit=input.tuck?1:0
+    const a=flatRun(20,{hit}),b=flatRun(20,{hit})
+    advance(a,.35,{...input,sprint:true})
+    advance(b,.35,input)
+    assert.equal(a.p.sprint,0)
+    assert.equal(a.p.speed,b.p.speed)
+  }
+})
+
+test('each course retains its named opponent and a controllable sprint line',()=>{
+  for(const [i,name] of ['王宇轩','高润丁'].entries()){
+    const w=course(i)
+    assert.equal(w.opponent,name)
+    for(const board of [false,true]){
+      const a=createRun(w),b=createRun(w)
+      for(const run of [a,b])Object.assign(run.p,{idle:false,board,speed:4})
+      advance(a,110,{sprint:true,assist:true})
+      advance(b,110,{tuck:true,assist:true})
+      assert.ok(a.p.done&&b.p.done&&a.p.time+1<b.p.time)
+      assert.ok(!a.p.recoveries&&a.p.bestSpeed<=43&&a.p.hits>=b.p.hits-1)
+    }
+  }
 })

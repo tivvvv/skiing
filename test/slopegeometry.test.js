@@ -4,6 +4,7 @@ import {PerspectiveCamera,Vector3} from 'three'
 import {slopeGeometry,span,firstStrip} from '../src/slopegeometry.js'
 import {course} from '../src/world.js'
 import {snowRelief} from '../src/snowrelief.js'
+import {glacierRelief} from '../src/glacier.js'
 import {canopyCover} from '../src/canopy.js'
 
 function complete(task){
@@ -19,8 +20,32 @@ function width(g){
   return n
 }
 
+test('the dense runs retain their cross sections without exceeding 16-bit indices',()=>{
+  for(const index of [0,1]){
+    const make=slopeGeometry(course(index))
+    const far=complete(make(5,false)),near=complete(make(5,true,far))
+    const n=width(near),centre=(n-1)/2
+    const profile=index
+      ? [[88,44],[188,144],[228,208],[252,304],[255,328],[256,344],[260,408],[261,416],[270,488]]
+      : [[88,44],[174,181.6],[204,301.6],[227,485.6]]
+    assert.equal(centre,profile.at(-1)[0])
+    for(const g of [far,near]){
+      const {position,uv}=g.attributes
+      assert.ok(g.index.array instanceof Uint16Array)
+      assert.ok(position.count<=65535)
+      assert.equal(g.index.array.at(-1),position.count-1)
+      assert.equal(width(g),n)
+      assert.equal(uv.getX(centre),0)
+      for(const [i,radius] of profile){
+        assert.equal(uv.getX(centre+i),Math.fround(radius))
+        assert.equal(uv.getX(centre-i),Math.fround(-radius))
+      }
+    }
+  }
+})
+
 test('two adjacent terrain levels share position, UV and normal at the join',()=>{
-  for(const [index,station,dense] of [[0,3,true],[3,3,true],[3,-2,false]]){
+  for(const [index,station,dense] of [[0,3,true],[1,3,true],[1,-2,false]]){
     const make=slopeGeometry(course(index))
     const first=complete(make(station,dense)),second=complete(make(station+1,!dense))
     const n=width(first)
@@ -35,7 +60,7 @@ test('two adjacent terrain levels share position, UV and normal at the join',()=
 })
 
 test('approaching high-detail strip starts on the previously visible slope',()=>{
-  const make=slopeGeometry(course(2))
+  const make=slopeGeometry(course(1))
   const far=complete(make(4,false)),near=complete(make(4,true,far))
   const n=width(far)
   const a=far.attributes.position,b=near.attributes.position,delta=near.attributes.distant
@@ -72,6 +97,36 @@ test('wind crust has continuous height and anisotropic slope variation across ti
   assert.ok(edge/(size*2)<8)
 })
 
+test('the ice wall repeats with balanced slopes, vertical rifts and separate frost lips',()=>{
+  const {data,size}=glacierRelief(),pixels=size*size
+  assert.equal(data.length,4*pixels)
+  assert.deepEqual(data,glacierRelief().data)
+  let slopeX=0,slopeY=0,along=0,across=0
+  let cracks=0,rime=0,overlap=0
+  const seam=[0,0,0,0]
+  for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+    const i=4*(x+y*size)
+    slopeX+=data[i]-128
+    slopeY+=data[i+1]-128
+    across+=Math.abs(data[i]-128)
+    along+=Math.abs(data[i+1]-128)
+    if(data[i+2]>128)cracks++
+    if(data[i+3]>128)rime++
+    if(data[i+2]>128&&data[i+3]>128)overlap++
+    for(let c=0;c<4;c++){
+      if(!x)seam[c]+=Math.abs(data[i+c]-data[i+c+4*(size-1)])
+      if(!y)seam[c]+=Math.abs(data[i+c]-data[i+c+4*(size-1)*size])
+    }
+  }
+  // No net lean from the normal map and no artificial dark line on wrap.
+  assert.ok(Math.abs(slopeX)<pixels&&Math.abs(slopeY)<pixels)
+  assert.ok(across>2*along&&along>pixels)
+  assert.ok(seam.every(delta=>delta/(2*size)<12))
+  assert.ok(cracks>.05*pixels&&cracks<.2*pixels)
+  assert.ok(rime>.03*pixels&&rime<.15*pixels)
+  assert.ok(overlap<rime*.35)
+})
+
 test('forest shadows follow the key light, shortening on the uphill side',()=>{
   const forest=[{x:0,s:100,y:0,height:15,crown:2,r:.29}]
   function cover(grade,trees=forest){
@@ -87,11 +142,11 @@ test('forest shadows follow the key light, shortening on the uphill side',()=>{
   assert.equal(slope(13,70,2),0)
   assert.ok(flat(-6,83,3)>0)
   assert.equal(flat(6,83,3),0)
-  assert.equal(canopyCover({length:2700},[]).data.length,4)
+  assert.equal(canopyCover({length:2880},[]).data.length,4)
 })
 
 test('icefall cliffs and exposed bowls leave the runs and lift landings intact',()=>{
-  for(const index of [0,2]){
+  for(const index of [0,1]){
     const w=course(index),sample={}
     let low=0,high=0,ice=0
     for(let s=-45;s<=w.length;s+=5){
@@ -110,7 +165,7 @@ test('icefall cliffs and exposed bowls leave the runs and lift landings intact',
           ice++
         }
       }
-      if(s<=(index===2?175:240))for(const x of [-36,-32,-28]){
+      if(s<=(index===1?175:240))for(const x of [-36,-32,-28]){
         assert.equal(w.height(x,s),w.pisteBed(x,s))
       }
     }
@@ -125,7 +180,7 @@ test('icefall cliffs and exposed bowls leave the runs and lift landings intact',
 })
 
 test('ice coverage meets across strip seams and morphs from the coarser sample',()=>{
-  const make=slopeGeometry(course(2))
+  const make=slopeGeometry(course(1))
   const far=complete(make(5,false)),next=complete(make(6,false))
   const near=complete(make(5,true,far))
   const a=far.attributes.glacier,b=near.attributes.glacier,c=next.attributes.glacier

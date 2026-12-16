@@ -1,4 +1,4 @@
-import {clamp,driftDepth,smooth} from './world.js'
+import {clamp,smooth} from './world.js'
 import {BufferAttribute,BufferGeometry,Quaternion,Vector3} from 'three'
 
 const rows=24,nearRows=120,backdropRows=8
@@ -78,17 +78,18 @@ function join(world,position,normal,n,first){
 }
 
 export function slopeGeometry(world){
-  const icefall=world.index===2
-  const channel=icefall?'glacier':world.freeride?'depthOfSnow':null
+  const icefall=world.index===1
   const farRows=icefall?40:rows
   const columns=[0]
-  const zones=world.freeride
-    ? [[44,.5],[140,1],[180,1.6],[365,2.5],[430,4],[720,8]]
-    : icefall?[[44,.5],[144,1],[207,1.6],[300,4],[480,8]]
-    : [[44,.5],[180,1.6],[300,4],[480,8]]
+  // Count intervals explicitly. Accumulating a fractional gap up to an
+  // endpoint can add an extra column. On Icefall skip alternate samples
+  // on the sheltered 328-408 m slope. This keeps the outer skyline intact
+  // in aerial views and fits all 121 rows in a 16-bit index.
+  const zones=icefall?[[88,.5],[100,1],[40,1.6],[24,4],[3,8],[5,16],[10,8]]
+    : [[88,.5],[86,1.6],[30,4],[23,8]]
   let v=0
-  for(const [edge,gap] of zones){
-    while(v<edge){
+  for(const [count,gap] of zones){
+    for(let i=0;i<count;i++){
       v+=gap
       columns.push(v);columns.unshift(-v)
     }
@@ -103,7 +104,7 @@ export function slopeGeometry(world){
     const coarseRows=rear?backdropRows:farRows
     const lines=dense?nearRows:coarseRows
     const v=new Float32Array((lines+1)*n*3),uv=new Float32Array((lines+1)*n*2)
-    const layer=channel?new Uint8Array((lines+1)*n*2):null
+    const layer=icefall?new Uint8Array((lines+1)*n*2):null
     const sample=icefall?{ice:0}:null
     for(let j=0;j<=lines;j++){
       if(j>0&&j%6===0)yield
@@ -111,7 +112,7 @@ export function slopeGeometry(world){
       for(let b=0;b<n;b++){
         const m=j*n+b,x=columns[b]+c
         v[m*3]=x;v[m*3+1]=world.height(x,s,sample);v[m*3+2]=-s
-        if(layer)layer[2*m]=Math.round((icefall?sample.ice:driftDepth(x,s))*255)
+        if(layer)layer[2*m]=Math.round(sample.ice*255)
         uv[m*2]=columns[b];uv[m*2+1]=w
       }
     }
@@ -119,7 +120,7 @@ export function slopeGeometry(world){
     const position=new BufferAttribute(v,3)
     g.setAttribute('position',position)
     g.setAttribute('uv',new BufferAttribute(uv,2))
-    if(layer)g.setAttribute(channel,new BufferAttribute(layer,2,true))
+    if(layer)g.setAttribute('glacier',new BufferAttribute(layer,2,true))
     g.setIndex(new BufferAttribute(dense?near:rear?backdrop:far,1))
     yield
     g.computeVertexNormals()
@@ -134,7 +135,7 @@ export function slopeGeometry(world){
     yield
     const coarse=distant??(yield* strip(index,false))
     const old=coarse.attributes.position.array,oldN=coarse.attributes.normal.array
-    const oldLayer=coarse.attributes[channel]?.array
+    const oldLayer=coarse.attributes.glacier?.array
     const delta=new Float32Array(position.count*4)
     const subdivision=nearRows/coarseRows
     for(let j=0;j<=lines;j++){

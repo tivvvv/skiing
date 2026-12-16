@@ -8,23 +8,25 @@ import {compressionDepth} from './slopegeometry.js'
 // changes while the field scrolls. Only newly exposed rows/columns are erased.
 // An R8 texel holds signed displacement around 128, at 25 mm spacing.
 const size=1024, mask=size-1, ppm=40, span=size/ppm
-const fields=new WeakMap()
+const spacing=.045, approach=24
+// A separate sliding patch keeps the other line intact when the racers
+// are many metres apart. Both are sampled on the same snow triangles.
+const playerFields=new WeakMap(),rivalFields=new WeakMap()
 const {min,max,abs,sin,cos,floor,sqrt}=Math
 const clamp=x=>max(0,min(1,x))
 const mix=(a,b,t)=>a+(b-a)*t
 
-function imprintField(scene){
+function imprintField(scene,rival=false){
+  const fields=rival?rivalFields:playerFields
   if(fields.has(scene))return fields.get(scene)
   const pixels=new Uint8Array(size*size).fill(128)
   const map=new THREE.DataTexture(pixels,size,size,THREE.RedFormat)
   map.magFilter=map.minFilter=THREE.LinearFilter
   map.wrapS=map.wrapT=THREE.RepeatWrapping
-  // CPU-only view of the same array for sub-rectangle uploads.
-  const source=new THREE.DataTexture(pixels,size,size,THREE.RedFormat)
   const center=new THREE.Vector2()
-  const pending=[],box=new THREE.Box2()
+  const pending=[]
   let full=true,x0=0,y0=0
-  function rectangle(x,y,w,h,clear){
+  function rectangle(x,y,w,h,clear,backup){
     // A single edit can cross either seam, including at negative coordinates.
     for(let j=y;j<y+h;){
       const v=j&mask,rows=min(size-v,y+h-j)
@@ -32,6 +34,11 @@ function imprintField(scene){
         const u=i&mask,cols=min(size-u,x+w-i)
         if(clear)for(let row=v;row<v+rows;row++){
           pixels.fill(128,row*size+u,row*size+u+cols)
+        }
+        if(backup){
+          const data=new Uint8Array(cols*rows)
+          for(let j=0,k=v*size+u;j<rows;j++,k+=size)data.set(pixels.subarray(k,k+cols),j*cols)
+          backup.push({u,v,cols,rows,data})
         }
         if(!full)pending.push(u,v,cols,rows)
         if(pending.length>=64)full=true
@@ -58,13 +65,32 @@ function imprintField(scene){
     center.set((x0+size/2)/ppm,(y0+size/2)/ppm)
   }
   function flush(renderer){
-    if(full){
+    if(!full&&!pending.length)return
+    // The patches are one-channel, tightly packed CPU rows. A generic
+    // texture copy queries five GL unpack parameters for every rectangle,
+    // forcing the first few race frames to wait on the previous draw.
+    const handle=!full&&renderer.properties?.get(map).__webglTexture
+    if(!handle){
       map.needsUpdate=true
       full=false
-    }else for(let i=0;i<pending.length;i+=4){
-      box.min.set(pending[i],pending[i+1])
-      box.max.set(pending[i]+pending[i+2],pending[i+1]+pending[i+3])
-      renderer.copyTextureToTexture(source,map,box,box.min)
+    }else{
+      const gl=renderer.getContext()
+      renderer.state.bindTexture(gl.TEXTURE_2D,handle)
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL,false)
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false)
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT,1)
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH,size)
+      try{
+        for(let i=0;i<pending.length;i+=4){
+          const x=pending[i],y=pending[i+1]
+          gl.texSubImage2D(gl.TEXTURE_2D,0,x,y,pending[i+2],pending[i+3],
+            gl.RED,gl.UNSIGNED_BYTE,pixels,y*size+x)
+        }
+      }finally{
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH,0)
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT,4)
+        renderer.state.unbindTexture()
+      }
     }
     pending.length=0
   }
@@ -72,23 +98,23 @@ function imprintField(scene){
     fields.delete(scene)
     field.archive.dispose()
     map.dispose()
-    source.dispose()
   }
-  const rider=new THREE.Vector4(),stance=new THREE.Vector4(),bows=new THREE.Vector4()
+  const rider=new THREE.Vector4(0,1e5,0,0),stance=new THREE.Vector4(),bows=new THREE.Vector4()
   const snowPush=new THREE.Vector4()
   const baskets=[new THREE.Vector3(),new THREE.Vector3()]
-  const field={map,center,pixels,rider,stance,bows,snowPush,baskets,reset,follow,flush,rectangle,dispose}
+  const field={map,center,pixels,rider,opacity:{value:1},stance,bows,snowPush,baskets,reset,follow,flush,rectangle,dispose}
   field.archive=trailArchive(field,size,ppm)
   fields.set(scene,field)
   return field
 }
 
 // The articulated rig is created after the terrain and its shared field.
-export function bindPoleBaskets(scene,root){
-  const field=imprintField(scene)
+export function bindPoleBaskets(scene,root,rival=false){
+  const field=imprintField(scene,rival)
   const poles=['left','right'].map(side=>root.getObjectByName('pole-'+side))
   // Read the rendered pose, including intermediate slow-motion frames.
   field.basketPositions=()=>{
+    if(rival)field.opacity.value=root.visible?poles[0].material.opacity:0
     for(let i=0;i<2;i++)field.baskets[i].set(0,-basketOffset,0).applyMatrix4(poles[i].matrixWorld)
   }
 }
@@ -96,8 +122,8 @@ export function bindPoleBaskets(scene,root){
 // The large, soft depression goes into the mesh itself. It rebounds behind
 // the boots, leaving the narrower, persistent grooves in the height field.
 const compression=`
-  uniform vec4 rider,stance;
-  vec2 footSpace(vec2 q){
+  uniform vec4 rider,stance,rivalFoot,rivalStance;
+  vec2 footSpace(vec2 q,vec4 rider,vec4 stance){
     vec2 delta=q-rider.xy;
     return vec2(dot(delta,stance.xy),dot(delta,vec2(stance.y,-stance.x)));
   }
@@ -117,10 +143,217 @@ const color=`
                    -printShade*shade*vis*vec3(.37,.29,.18);
 `
 
-// Perturb the existing snow shader, so tracks take the same light, shadows,
-// fog and weather as the surrounding piste. No separate decal above the slope.
+// A crossing takes the deeper of the two trenches. Adding the slopes
+// or multiplying two contact shadows would leave a dark spot at every
+// intersection. Keep the camera depth from the same surface as the light.
+const shared=`
+  uniform highp sampler2DArray rivalArchive;
+  uniform vec2 rivalBounds;
+  struct Cut {
+    vec3 normal;
+    float depth,rim,shade,hollow,contact,clip;
+  };
+`
+
+const nearPrint=`
+  uniform mat4 projectionMatrix;
+  uniform sampler2D printMap,rivalMap;
+  uniform vec2 printCenter,rivalCenter;
+  uniform vec4 bows,rivalBows,snowPush,rivalPush;
+  uniform vec3 baskets[2],rivalBaskets[2];
+  uniform float rivalOpacity;
+  struct TrackPose {
+    vec4 rider,stance,bows,push;
+  };
+  // A temporary channel under the blades keeps the noses and tails
+  // free to lift out of the snow without printing ahead of the rider.
+  float imprint(sampler2D printMap,TrackPose pose,vec2 pt,vec3 snow){
+    vec4 rider=pose.rider,stance=pose.stance,bows=pose.bows,snowPush=pose.push;
+    float pressure=snow.x;
+    float stamp=(texture2D(printMap,pt/${span.toFixed(1)}).r-128./255.)*2.;
+    if(pressure<=0.)return stamp;
+    vec2 at=footSpace(vec2(pt.x,-pt.y),rider,stance);
+    float course=at.y-sign(at.x)*bows.y;
+    float offset=max(0.,stance.z-stance.w*.25*at.y);
+    float side=abs(abs(at.x)-offset);
+    // Blend the permanent cut into the live running surfaces along
+    // travel, even when a board is almost sideways during a stop.
+    vec2 forward=vec2(-bows.w,snowPush.w);
+    float behind=-dot(at,forward);
+    stamp*=mix(1.,smoothstep(.12,snowPush.x,behind),snowPush.z);
+    float a=smoothstep(-bows.z,-bows.z+.304,course)*(1.-smoothstep(bows.z-.205,bows.z+.058,course));
+    float width=stance.z>.01?.082:.156;
+    float trough=1.-smoothstep(width*.58,width+.075,side);
+    float lip=1.-smoothstep(.0,.082,abs(side-width-.083));
+    float height=pressure*a*(.132*lip-trough);
+    // The passing tails push a raised bank down progressively.
+    float cut=stamp<0.?min(height,stamp):
+      mix(max(stamp,height),height,smoothstep(0.,.042,pressure*a*trough));
+    if(snow.y>0.){
+      // A submerged boot parts the powder ahead of it. Turn the
+      // pressure face into the motion, even during a sideways stop.
+      vec2 boot=stance.z>.01?sign(at.x)*vec2(stance.z,bows.y):
+        vec2(-.024,sign(at.y)*.279);
+      vec2 rel=at-boot;
+      float ahead=dot(rel,forward);
+      rel-=.028*forward;
+      vec2 mound=rel*(stance.z>.01?vec2(5.3,3.85):vec2(3.48,5.05));
+      float d=dot(mound,mound)*snow.z;
+      float crest=smoothstep(.08,.77,d)*(1.-smoothstep(.77,3.55,d));
+      float split=smoothstep(.01,.16,abs(stance.z>.01?at.x:at.y));
+      cut+=snow.y*crest*split*smoothstep(-.143,.154,ahead);
+    }
+    return cut;
+  }
+  float nearTrack(sampler2D printMap,vec2 printCenter,vec4 rider,vec4 stance,
+                  vec4 bows,vec4 snowPush,vec3 baskets[2],float opacity,
+                  vec3 skiP,vec3 skiN,vec3 ray,vec3 L,float facetWidth,
+                  vec4 flake,vec4 rind,vec4 tiny,inout Cut cut){
+    vec2 printP=vec2(skiP.x,-skiP.z);
+    float age=skiP.z-rider.y;
+    float edge=max(abs(printP.x-rider.x)/11.64,age/19.4);
+    if(edge>=1.||age<=-4.)return 0.;
+    // Interpolated replays can be almost one render interval ahead
+    // of the last stamp. Never sample the opposite side of its tile.
+    vec2 tile=abs(printP-printCenter);
+    float printFade=(1.-smoothstep(.61,1.,edge))*(1.-smoothstep(2.6,4.,-age));
+    printFade=min(printFade,1.-smoothstep(11.3,12.54,max(tile.x,tile.y)));
+    // Once a pixel spans several ice grains, the prefiltered height
+    // field is more stable than a parallax ray tracing a single groove.
+    printFade*=1.-smoothstep(.023,.073,facetWidth)*smoothstep(2.05,4.,age);
+    vec2 foot=footSpace(skiP.xz,rider,stance);
+    float r=pocket(foot);
+    float contact=0.;
+    if(r<1.8){
+      // Soft contact occlusion follows the converging skis in a wedge,
+      // or the full running edge of a board. It fades as either lifts.
+      float board=1.-step(.01,stance.z);
+      float x=abs(foot.x);
+      float lengthAlong=abs(foot.y);
+      float offset=max(0.,stance.z-stance.w*.25*foot.y);
+      float side=max(0.,abs(x-offset)-mix(.036,.12,board));
+      float tip=max(0.,lengthAlong-mix(.69,.6,board));
+      float under=exp(-side*side*84.-tip*tip*41.);
+      float body=exp(-2.9*dot(foot,foot));
+      contact=(.36*under+.115*body)*rider.w;
+      // The small rings block skylight even on an overcast run. The
+      // three-dimensional distance fades their shadow on the upswing.
+      if(board<.5){
+        for(int i=0;i<2;i++){
+          vec3 delta=skiP-baskets[i];
+          contact+=.31*exp(-292.*dot(delta,delta))*rider.w;
+        }
+      }
+      if(rider.z>.001){
+        float t=clamp((r-.32)/.94,0.,1.);
+        vec2 grad=foot*vec2(.96,.518)/max(r,.01);
+        vec2 slope=grad.x*stance.xy+grad.y*vec2(stance.y,-stance.x);
+        cut.normal=normalize(cut.normal-vec3(slope.x,0.,slope.y)*rider.z*(6.38*t*(1.-t)));
+        contact+=rider.z*.54*(1.-smoothstep(.24,1.25,r));
+      }
+    }
+    if(printFade>0.){
+      // Even at a standstill the sunken boots compress a little snow
+      // under the bindings. Do not stamp this pocket into the trail.
+      vec3 tip=vec3(0.);
+      if(r<1.35){
+        tip.x=max(bows.x,.33*rider.z)*(1.+.26*rind.x+.27*tiny.y+.16*flake.g);
+        // Use the same clump for the ray, its depth and both slope
+        // samples. A moving boot collects different clumps as it travels.
+        tip.y=snowPush.y*(1.+.47*rind.b+.5*flake.r+.21*tiny.x);
+        tip.z=1.+.29*rind.x+.24*flake.z;
+      }
+      vec3 eyeDir=-ray;
+      float eyeCos=dot(eyeDir,skiN);
+      vec3 offset=eyeDir*(.172*printFade*skiN.y/max(.34,eyeCos));
+      // At a low camera angle the curved depression can occlude its
+      // own far wall. Let the mesh provide that silhouette instead
+      // of tracing a long, flat ray through the other boot.
+      if(r<1.34&&rider.z>.04){
+        float grazing=1.-smoothstep(.08,.39,eyeCos);
+        offset*=1.-.91*grazing*smoothstep(.04,.245,rider.z)*(1.-smoothstep(.6,1.34,r));
+      }
+      vec2 slope=vec2(offset.x,-offset.z);
+      TrackPose pose=TrackPose(rider,stance,bows,snowPush);
+      float h0=imprint(printMap,pose,printP,tip);
+      // Between the lip and the cut, filtered height crosses zero
+      // on a steep wall. Check both signs along the ray so a row
+      // of pinholes cannot show the untouched piste through it.
+      float neighbour=texture2D(printMap,(printP+slope*.26)/${span.toFixed(1)}).r-128./255.;
+      if(abs(h0)>.0001||abs(neighbour)>.002||(tip.y>0.&&r<.82)){
+        // Trace the topmost surface of the groove from the eye. Correct
+        // depth lets the tail of a board stay visible inside deep snow.
+        float h=.91,hit=1.;
+        for(int layer=0;layer<12;layer++){
+          float rise=h-imprint(printMap,pose,printP+slope*h,tip);
+          if(rise<=0.){
+            float adjust=.18*rise/(rise-hit);
+            h+=adjust;
+            // Refine once inside the crossing to resolve steep banks.
+            float residual=h-imprint(printMap,pose,printP+slope*h,tip);
+            if(residual>0.)h-=adjust*residual/(residual-rise);
+            else h+=(.18-adjust)*residual/(residual-hit);
+            break;
+          }
+          h-=.18;
+          hit=rise;
+        }
+        vec2 texel=vec2(${(1/ppm).toFixed(3)},0.);
+        vec2 at=printP+slope*h;
+        vec2 positive=vec2(imprint(printMap,pose,at+texel,tip),imprint(printMap,pose,at+texel.yx,tip));
+        vec2 negative=vec2(imprint(printMap,pose,at-texel,tip),imprint(printMap,pose,at-texel.yx,tip));
+        vec2 grad=positive-negative;
+        cut.hollow=printFade*cutOcclusion(positive,negative,h);
+        // The wall towards the sun can shade a narrow trench. A broad
+        // scraped floor still sees the sky and stays closer to snow white.
+        float wall=imprint(printMap,pose,at+vec2(L.x,-L.z)*.094,tip)-h;
+        float rise=(.094/.172)*max(0.,dot(skiN,L))/max(.34,skiN.y);
+        cut.shade=printFade*smoothstep(.055,.43,wall*printFade-rise);
+        cut.depth=max(-h,0.)*printFade;
+        cut.rim=max(h,0.)*printFade;
+        vec3 bank=vec3(-grad.x,0.,grad.y);
+        cut.normal=normalize(cut.normal+bank*(printFade*3.3/(1.+3.7*length(bank))));
+        vec4 clip=projectionMatrix*viewMatrix*vec4(skiP+offset*h,1.);
+        cut.clip=clip.z/clip.w*.5+.5;
+      }
+    }
+    cut.contact=contact*opacity;
+    return printFade;
+  }
+`
+
+function snowTracks(detail){
+  return `
+    vec2 printP=vec2(skiP.x,-skiP.z);
+    vec2 px=dFdx(printP),py=dFdy(printP);
+    Cut a=Cut(N,0.,0.,0.,0.,0.,gl_FragCoord.z),b=a;
+    float localA=0.,localB=0.;
+    ${detail?`
+      localA=nearTrack(printMap,printCenter,rider,stance,bows,snowPush,baskets,1.,
+                       skiP,skiN,ray,L,facetWidth,flake,rind,tiny,a);
+      localB=nearTrack(rivalMap,rivalCenter,rivalFoot,rivalStance,rivalBows,rivalPush,rivalBaskets,rivalOpacity,
+                       skiP,skiN,ray,L,facetWidth,flake,rind,tiny,b);
+    `:''}
+    oldTrack(archive,archiveBounds,printP,L,skiN,skiP.z-rider.y,1.-localA,px,py,
+             a.normal,a.depth,a.rim,a.shade,a.hollow);
+    oldTrack(rivalArchive,rivalBounds,printP,L,skiN,skiP.z-rivalFoot.y,1.-localB,px,py,
+             b.normal,b.depth,b.rim,b.shade,b.hollow);
+    float contact=max(a.contact,b.contact);
+    // A passing pole shades the surface without switching its depth.
+    bool second=b.depth>a.depth||(b.depth==a.depth&&b.rim>a.rim);
+    if(a.depth+b.depth+a.rim+b.rim==0.)second=b.contact>a.contact;
+    Cut pick=a;
+    if(second)pick=b;
+    float printDepth=pick.depth,printRim=pick.rim,printShade=pick.shade,hollow=pick.hollow;
+    N=pick.normal;
+    ${detail?'gl_FragDepth=pick.clip;':''}
+  `
+}
+
+// Both racers carve the terrain itself, including distant replay shots.
+// Only the two close patches need parallax, pole contact and boot pressure.
 export function bindImprint(material,scene,detail=true){
-  const field=imprintField(scene)
+  const field=imprintField(scene),other=imprintField(scene,true)
   const render=material.onBeforeRender,compile=material.onBeforeCompile
   const key=material.customProgramCacheKey()
   material.customProgramCacheKey=()=>key+(detail?'-snowprint':'-archive')
@@ -128,194 +361,43 @@ export function bindImprint(material,scene,detail=true){
     render.apply(this,arguments)
     if(!detail)return
     field.flush(renderer)
+    other.flush(renderer)
     field.basketPositions?.()
+    other.basketPositions?.()
   }
   material.onBeforeCompile=function(shader,renderer){
     compile.call(this,shader,renderer)
-    const {archive}=field
-    Object.assign(shader.uniforms,archive.uniforms)
-    shader.fragmentShader=archive.glsl+shader.fragmentShader.replace('// IMPRINT_COLOR',color)
+    Object.assign(shader.uniforms,field.archive.uniforms,{
+      rivalArchive:other.archive.uniforms.archive,rivalBounds:other.archive.uniforms.archiveBounds,
+      rivalFoot:{value:other.rider}
+    })
+    shader.fragmentShader=shader.fragmentShader
+      .replace('// IMPRINT_COLOR',color).replace('// IMPRINT_NORMAL',snowTracks(detail))
     if(!detail){
-      shader.fragmentShader='uniform vec4 rider;\n'+shader.fragmentShader.replace('// IMPRINT_NORMAL',`
-        float printDepth=0.,printRim=0.,printShade=0.,hollow=0.,contact=0.;
-        oldTrack(vec2(skiP.x,-skiP.z),L,skiN,skiP.z-rider.y,1.,
-                 dFdx(q)*vec2(1.,-1.),dFdy(q)*vec2(1.,-1.),N,printDepth,printRim,printShade,hollow);
-      `)
+      shader.fragmentShader='uniform vec4 rider,rivalFoot;\n'+field.archive.glsl+shared+shader.fragmentShader
       return
     }
-    shader.uniforms.printMap={value:field.map}
-    shader.uniforms.printCenter={value:field.center}
-    shader.uniforms.stance={value:field.stance}
-    shader.uniforms.bows={value:field.bows}
-    shader.uniforms.snowPush={value:field.snowPush}
-    shader.uniforms.baskets={value:field.baskets}
-    if(shader.vertexShader)shader.vertexShader=compression+shader.vertexShader.replace('// IMPRINT_VERTEX',`
-      if(rider.z>.001){
-        float d=pocket(footSpace(transformed.xz));
+    Object.assign(shader.uniforms,{
+      printMap:{value:field.map},printCenter:{value:field.center},stance:{value:field.stance},
+      bows:{value:field.bows},snowPush:{value:field.snowPush},baskets:{value:field.baskets},
+      rivalMap:{value:other.map},rivalCenter:{value:other.center},rivalStance:{value:other.stance},
+      rivalBows:{value:other.bows},rivalPush:{value:other.snowPush},rivalBaskets:{value:other.baskets},
+      rivalOpacity:other.opacity
+    })
+    if(shader.vertexShader)shader.vertexShader=compression+`
+      float pressSnow(vec2 pos,vec4 rider,vec4 stance){
+        if(rider.z<=.001)return 0.;
+        float d=pocket(footSpace(pos,rider,stance));
         float press=1.-smoothstep(.32,1.26,d);
         float rim=1.-smoothstep(0.,.42,abs(d-1.2));
-        transformed.y-=rider.z*(press-.119*rim);
+        return rider.z*(press-.119*rim);
       }
+    `+shader.vertexShader.replace('// IMPRINT_VERTEX',`
+      float playerPress=pressSnow(transformed.xz,rider,stance);
+      float otherPress=pressSnow(transformed.xz,rivalFoot,rivalStance);
+      transformed.y-=max(playerPress,otherPress)>0.?max(playerPress,otherPress):min(playerPress,otherPress);
     `)
-    shader.fragmentShader=compression+`
-      uniform mat4 projectionMatrix;
-      uniform sampler2D printMap;
-      uniform vec2 printCenter;
-      uniform vec4 bows;
-      uniform vec3 baskets[2];
-      // Rebound length, bow height, track blend and cosine of slip.
-      uniform vec4 snowPush;
-      // A temporary channel under the blades keeps the noses and tails
-      // free to lift out of the snow without printing ahead of the rider.
-      float imprint(vec2 pt,vec3 snow){
-        float pressure=snow.x;
-        float stamp=(texture2D(printMap,pt/${span.toFixed(1)}).r-128./255.)*2.;
-        if(pressure<=0.)return stamp;
-        vec2 at=footSpace(vec2(pt.x,-pt.y));
-        float course=at.y-sign(at.x)*bows.y;
-        float offset=max(0.,stance.z-stance.w*.25*at.y);
-        float side=abs(abs(at.x)-offset);
-        // Blend the permanent cut into the live running surfaces along
-        // travel, even when a board is almost sideways during a stop.
-        vec2 forward=vec2(-bows.w,snowPush.w);
-        float behind=-dot(at,forward);
-        stamp*=mix(1.,smoothstep(.12,snowPush.x,behind),snowPush.z);
-        float a=smoothstep(-bows.z,-bows.z+.304,course)*(1.-smoothstep(bows.z-.205,bows.z+.058,course));
-        float width=stance.z>.01?.082:.156;
-        float trough=1.-smoothstep(width*.58,width+.075,side);
-        float lip=1.-smoothstep(.0,.082,abs(side-width-.083));
-        float height=pressure*a*(.132*lip-trough);
-        // The passing tails push a raised bank down progressively.
-        float cut=stamp<0.?min(height,stamp):
-          mix(max(stamp,height),height,smoothstep(0.,.042,pressure*a*trough));
-        if(snow.y>0.){
-          // A submerged boot parts the powder ahead of it. Turn the
-          // pressure face into the motion, even during a sideways stop.
-          vec2 boot=stance.z>.01?sign(at.x)*vec2(stance.z,bows.y):
-            vec2(-.024,sign(at.y)*.279);
-          vec2 rel=at-boot;
-          float ahead=dot(rel,forward);
-          rel-=.028*forward;
-          vec2 mound=rel*(stance.z>.01?vec2(5.3,3.85):vec2(3.48,5.05));
-          float d=dot(mound,mound)*snow.z;
-          float crest=smoothstep(.08,.77,d)*(1.-smoothstep(.77,3.55,d));
-          float split=smoothstep(.01,.16,abs(stance.z>.01?at.x:at.y));
-          cut+=snow.y*crest*split*smoothstep(-.143,.154,ahead);
-        }
-        return cut;
-      }
-    `+shader.fragmentShader.replace('// IMPRINT_NORMAL',`
-      vec2 printP=vec2(skiP.x,-skiP.z);
-      float age=skiP.z-rider.y;
-      float edge=max(abs(printP.x-rider.x)/11.64,age/19.4);
-      // Interpolated replays can be almost one render interval ahead
-      // of the last stamp. Never sample the opposite side of its tile.
-      vec2 tile=abs(printP-printCenter);
-      float printFade=(1.-smoothstep(.61,1.,edge))*(1.-smoothstep(2.6,4.,-age));
-      printFade=min(printFade,1.-smoothstep(11.3,12.54,max(tile.x,tile.y)));
-      // Once a pixel spans several ice grains, the prefiltered height
-      // field is more stable than a parallax ray tracing a single groove.
-      printFade*=1.-smoothstep(.023,.073,facetWidth)*smoothstep(2.05,4.,age);
-      vec2 px=dFdx(printP),py=dFdy(printP);
-      float printDepth=0.,printRim=0.,printShade=0.,hollow=0.;
-      gl_FragDepth=gl_FragCoord.z;
-      vec2 foot=footSpace(skiP.xz);
-      float r=pocket(foot);
-      float contact=0.;
-      if(r<1.8){
-        // Soft contact occlusion follows the converging skis in a wedge,
-        // or the full running edge of a board. It fades as either lifts.
-        float board=1.-step(.01,stance.z);
-        float x=abs(foot.x);
-        float lengthAlong=abs(foot.y);
-        float offset=max(0.,stance.z-stance.w*.25*foot.y);
-        float side=max(0.,abs(x-offset)-mix(.036,.12,board));
-        float tip=max(0.,lengthAlong-mix(.69,.6,board));
-        float under=exp(-side*side*84.-tip*tip*41.);
-        float body=exp(-2.9*dot(foot,foot));
-        contact=(.36*under+.115*body)*rider.w;
-        // The small rings block skylight even on an overcast run. The
-        // three-dimensional distance fades their shadow on the upswing.
-        if(board<.5){
-          for(int i=0;i<2;i++){
-            vec3 delta=skiP-baskets[i];
-            contact+=.31*exp(-292.*dot(delta,delta))*rider.w;
-          }
-        }
-        if(rider.z>.001){
-          float t=clamp((r-.32)/.94,0.,1.);
-          vec2 grad=foot*vec2(.96,.518)/max(r,.01);
-          vec2 slope=grad.x*stance.xy+grad.y*vec2(stance.y,-stance.x);
-          N=normalize(N-vec3(slope.x,0.,slope.y)*rider.z*(6.38*t*(1.-t)));
-          contact+=rider.z*.54*(1.-smoothstep(.24,1.25,r));
-        }
-      }
-      if(printFade>0.){
-        // Even at a standstill the sunken boots compress a little snow
-        // under the bindings. Do not stamp this pocket into the trail.
-        vec3 tip=vec3(0.);
-        if(r<1.35){
-          tip.x=max(bows.x,.33*rider.z)*(1.+.26*rind.x+.27*tiny.y+.16*flake.g);
-          // Use the same clump for the ray, its depth and both slope
-          // samples. A moving boot collects different clumps as it travels.
-          tip.y=snowPush.y*(1.+.47*rind.b+.5*flake.r+.21*tiny.x);
-          tip.z=1.+.29*rind.x+.24*flake.z;
-        }
-        vec3 eyeDir=-ray;
-        float eyeCos=dot(eyeDir,skiN);
-        vec3 offset=eyeDir*(.172*printFade*skiN.y/max(.34,eyeCos));
-        // At a low camera angle the curved depression can occlude its
-        // own far wall. Let the mesh provide that silhouette instead
-        // of tracing a long, flat ray through the other boot.
-        if(r<1.34&&rider.z>.04){
-          float grazing=1.-smoothstep(.08,.39,eyeCos);
-          offset*=1.-.91*grazing*smoothstep(.04,.245,rider.z)*(1.-smoothstep(.6,1.34,r));
-        }
-        vec2 slope=vec2(offset.x,-offset.z);
-        float h0=imprint(printP,tip);
-        // Between the lip and the cut, filtered height crosses zero
-        // on a steep wall. Check both signs along the ray so a row
-        // of pinholes cannot show the untouched piste through it.
-        float neighbour=texture2D(printMap,(printP+slope*.26)/${span.toFixed(1)}).r-128./255.;
-        if(abs(h0)>.0001||abs(neighbour)>.002||(tip.y>0.&&r<.82)){
-          // Trace the topmost surface of the groove from the eye. Correct
-          // depth lets the tail of a board stay visible inside deep snow.
-          float h=.91,hit=1.;
-          for(int layer=0;layer<12;layer++){
-            float rise=h-imprint(printP+slope*h,tip);
-            if(rise<=0.){
-              float adjust=.18*rise/(rise-hit);
-              h+=adjust;
-              // Refine once inside the crossing to resolve steep banks.
-              float residual=h-imprint(printP+slope*h,tip);
-              if(residual>0.)h-=adjust*residual/(residual-rise);
-              else h+=(.18-adjust)*residual/(residual-hit);
-              break;
-            }
-            h-=.18;
-            hit=rise;
-          }
-          vec2 texel=vec2(${(1/ppm).toFixed(3)},0.);
-          vec2 at=printP+slope*h;
-          vec2 positive=vec2(imprint(at+texel,tip),imprint(at+texel.yx,tip));
-          vec2 negative=vec2(imprint(at-texel,tip),imprint(at-texel.yx,tip));
-          vec2 grad=positive-negative;
-          hollow=printFade*cutOcclusion(positive,negative,h);
-          // The wall towards the sun can shade a narrow trench. A broad
-          // scraped floor still sees the sky and stays closer to snow white.
-          float wall=imprint(at+vec2(L.x,-L.z)*.094,tip)-h;
-          float rise=(.094/.172)*max(0.,dot(skiN,L))/max(.34,skiN.y);
-          printShade=printFade*smoothstep(.055,.43,wall*printFade-rise);
-          printDepth=max(-h,0.)*printFade;
-          printRim=max(h,0.)*printFade;
-          vec3 bank=vec3(-grad.x,0.,grad.y);
-          N=normalize(N+bank*(printFade*3.3/(1.+3.7*length(bank))));
-          vec4 clip=projectionMatrix*viewMatrix*vec4(skiP+offset*h,1.);
-          gl_FragDepth=clip.z/clip.w*.5+.5;
-        }
-      }
-      oldTrack(printP,L,skiN,age,1.-printFade,px,py,N,printDepth,printRim,printShade,hollow);
-    `)
+    shader.fragmentShader=compression+field.archive.glsl+shared+nearPrint+shader.fragmentShader
   }
 }
 
@@ -329,7 +411,7 @@ function footprint(p,side){
   const board=p.board,slip=sin(p.slip),skid=abs(slip)
   const powder=clamp(p.snowDepth/.65),turn=p.carve
   const pressure=clamp((.38+.52*p.load)*(1-.38*side*turn))
-  const stance=side*(stanceWidth(p)+.047*p.brake)
+  const stance=side*((p.skiStance??stanceWidth(p))+.047*p.brake)
   const stagger=side*turn*.076,back=.11*(1-skid)-stagger
   const sx=sin(p.boardYaw),sz=cos(p.boardYaw)
   const bite=abs(turn)*(1-skid)*(1-.57*powder)
@@ -367,13 +449,14 @@ function patch(x,y){
 // Sweep one ski or the breadth of a skidding board from a to b. A cut
 // wins over piled snow at intersections. Retracing a point cannot keep
 // adding height, so the result does not depend on the render frame rate.
-function sweep(field,a,b,bend=0){
+function sweep(field,a,b,bend=0,backup){
   const dx=b.x-a.x,dy=b.y-a.y,len2=dx*dx+dy*dy
   if(len2<.01)return
   const length=sqrt(len2)
   const r=max(a.half+a.bank,b.half+b.bank)+1+length*abs(bend)/8
   const x0=floor(min(a.x,b.x)-r),x1=Math.ceil(max(a.x,b.x)+r)
   const y0=floor(min(a.y,b.y)-r),y1=Math.ceil(max(a.y,b.y)+r)
+  field.rectangle(x0,y0,x1-x0,y1-y0,false,backup)
   const {pixels}=field
   for(let y=y0;y<y1;y++){
     const v=y+.5-a.y,row=(y&mask)*size
@@ -439,7 +522,6 @@ function sweep(field,a,b,bend=0){
       }
     }
   }
-  field.rectangle(x0,y0,x1-x0,y1-y0,false)
 }
 
 // The point punches a small cup. Loose snow displaced by the basket
@@ -492,14 +574,25 @@ function scratch(field,a,b){
     Math.ceil(abs(dx))+3,Math.ceil(abs(dy))+3,false)
 }
 
-export function tracks(scene){
-  const field=imprintField(scene)
+export function tracks(scene,rival=false){
+  const field=imprintField(scene,rival)
   let last=null,poles=null,saved=null,cursor=0
+  // Between recorded poses a fast ski can travel farther than its own
+  // tail. Extend its cut up to the shutter, then undo just those patches
+  // in reverse order before the next seek. Never commit a partial frame.
+  const partial=[]
+  function undo(){
+    while(partial.length){
+      const {u,v,cols,rows,data}=partial.pop()
+      for(let j=0;j<rows;j++)field.pixels.set(data.subarray(j*cols,(j+1)*cols),(v+j)*size+u)
+      field.rectangle(u,v,cols,rows,false)
+    }
+  }
   function contact(p){
     const angle=p.boardYaw+(p.board&&p.idle?.48:0)
     const body=clamp(1-p.air*2.8)
     const depth=compressionDepth(p)
-    const spread=stanceWidth(p)
+    const spread=p.skiStance??stanceWidth(p)
     field.rider.set(p.x,-p.s,depth,body)
     field.stance.set(cos(angle),sin(angle),spread,p.board?0:p.brake)
     const plane=clamp(((p.speed||0)-2)*.11)*body*clamp(p.load*1.45)
@@ -529,12 +622,15 @@ export function tracks(scene){
         else if(previous)for(const a of previous)if(a.side===tip.side)scratch(field,a,tip)
       }
     }
+    draw(p,angle)
+  }
+  function draw(p,angle,backup){
     const dist=last ? Math.hypot(last.x-p.x,last.s-p.s) : Infinity
-    if(dist<.045)return
+    if(dist<spacing)return
     const yaw=p.yaw??angle
     const feet=p.board ? [footprint(p,0)] : [footprint(p,-1),footprint(p,1)]
     if(dist<3.6&&feet.length===last.feet.length){
-      feet.forEach((foot,i)=>sweep(field,last.feet[i],foot,yaw-last.yaw))
+      feet.forEach((foot,i)=>sweep(field,last.feet[i],foot,yaw-last.yaw,backup))
     }else if(!last&&p.speed>1){
       // Start a fresh track under the tails on touchdown. The short ramp
       // is independent of the airborne distance and never joins the takeoff.
@@ -544,35 +640,78 @@ export function tracks(scene){
         sweep(field,{...foot,x:foot.x-dx,y:foot.y-dy,half:.46*foot.half,cut:0},foot)
       }
     }
-    last={x:p.x,s:p.s,yaw,feet}
+    if(!backup)last={x:p.x,s:p.s,yaw,feet}
   }
-  function record(p){
+  // If the racer stops, the poses that drew the approach can age out
+  // while their grooves are still in view. Keep a starting patch for
+  // that case. Only a slow stretch needs a copy, never an ordinary run.
+  // Sample every 1.5 s, at most once every four samples. The 8 s before
+  // the oldest replay frame then always contain a key or 24 m of travel.
+  const keys=[]
+  let sampleAt=0,sampleS=0,samples=0,keyAt=null
+  function checkpoint(p,t){
+    if(t==null)return
+    samples++
+    if(t<sampleAt)return
+    sampleAt=t+1.5
+    keyAt??=t+6
+    // At very high frame rates even fast skiers can move less than
+    // one stroke per frame. Preserve their exact spacing as well.
+    const slow=p.s-sampleS<max(approach,spacing*samples)
+    samples=0
+    sampleS=p.s
+    if(!slow||t<keyAt)return
+    keyAt=t+6
+    const pixels=keys.length===3?keys.shift().pixels:new Uint8Array(field.pixels.length)
+    pixels.set(field.pixels)
+    keys.push({at:t,x:p.x,s:p.s,pixels,last,poles})
+  }
+  function record(p,t=p.time){
     stamp(p)
     // Only live motion appends to the archive. A seek needs to rebuild
     // the fine patch alone, irrespective of the length of the old trail.
-    if(!p.idle)field.archive.advance(p)
+    if(!p.idle){
+      field.archive.advance(p)
+      checkpoint(p,t)
+    }
   }
   // Snapshot once on entry. Rewind only the visible patch, then continue
   // stamping recorded poses incrementally, even at quarter playback speed.
   function seek(p,t,frames){
-    const target=frames.find(t)
+    // A slider fraction can put an exact tick a few ulps in the past.
+    // Include that tick's discrete pole contacts in the printed surface.
+    const target=frames.find(t+1e-9)
     if(target<0)return
+    undo()
     if(!saved){
       saved={pixels:field.pixels.slice(),last,poles,live:frames.at(frames.length-1)}
       cursor=Infinity
     }
-    if(target<cursor||p.s-frames.at(cursor).s>24){
+    if(target<cursor||p.s-frames.at(cursor).s>approach){
       field.reset()
       last=poles=null
       cursor=target
-      while(cursor>0&&frames.at(cursor).s>p.s-24)cursor--
-      stamp(frames.at(cursor))
+      while(cursor>0&&frames.at(cursor).s>p.s-approach)cursor--
+      // At low speeds several rendered poses make up a single stroke.
+      // Begin at a known full step so rewinding cannot shift every cut
+      // by a fraction of the spacing, even after a long traverse.
+      while(cursor>0&&frames.at(cursor).s-frames.at(cursor-1).s<spacing)cursor--
+      const key=keys.findLast(k=>k.at<=frames.time(target)&&k.at>=frames.time(cursor))
+      if(key){
+        cursor=frames.find(key.at)
+        field.follow(key)
+        field.pixels.set(key.pixels)
+        last=key.last
+        poles=key.poles
+      }else stamp(frames.at(cursor))
     }
     while(cursor<target)stamp(frames.at(++cursor))
-    contact(p)
+    const angle=contact(p)
+    if(last&&t>frames.time(cursor)&&!p.idle&&p.air<=.015&&p.load>0)draw(p,angle,partial)
   }
   function resume(){
     if(!saved)return
+    partial.length=0
     field.follow(saved.live)
     field.reset()
     field.pixels.set(saved.pixels)
@@ -582,9 +721,14 @@ export function tracks(scene){
     saved=null
   }
   function reset(){
+    partial.length=0
+    keys.length=0
+    keyAt=null
+    sampleAt=sampleS=samples=0
     last=poles=saved=null
     field.reset()
     field.archive.reset()
+    field.rider.set(0,1e5,0,0)
   }
   return {stamp:record,seek,resume,reset,dispose:field.dispose}
 }

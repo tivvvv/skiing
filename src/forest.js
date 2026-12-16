@@ -1,6 +1,7 @@
 import { smooth } from './world.js'
 import { lodgeSites } from './lodges.js'
 import {lightSurface} from './headlamp.js'
+import {mountainWind} from './wind.js'
 import * as THREE from 'three'
 
 // The same botanical silhouette is used at two scales. Nearby trees have a
@@ -84,10 +85,11 @@ export function branchSnow(caps,k) {
 // Draw the same fan in three snow loads. Grow sprays from a bent spine,
 // leaving gaps between them. Powder collects in broken clumps on the
 // sheltered side of each spray rather than forming a single white sheet.
-let foliage
+let texture
 function branchMap() {
+  if(texture)return texture
   const rnd = rng(7397)
-  foliage ??= atlas(1024, 1024, c => {
+  const foliage=atlas(1024, 1024, c => {
     const layer=document.createElement('canvas')
     layer.width=layer.height=512
     const cover=layer.getContext('2d')
@@ -153,6 +155,7 @@ function branchMap() {
   const map = new THREE.CanvasTexture(foliage)
   map.colorSpace = THREE.SRGBColorSpace
   map.anisotropy = 2
+  texture=map
   return map
 }
 
@@ -214,14 +217,20 @@ function crown(boughs) {
       if(i && n>sides)quad(n-sides-2,n-1,n,n-sides-1)
     }
   }
+  // Trunk vertices have zero leverage. Each fan and its side spray share
+  // one load centre so their tips respond together without tearing apart.
+  const flex=new Array(pos.length/3*4).fill(0)
   // A sagging central rib with curled side sprays and a smaller hanging
   // fan on one flank, so the outline stays ragged even seen edge-on.
   for(const {x,z,y,length,drop,width,light,tile,bend,curl} of boughs) {
+    const reach=.66*length,sweep=.66*.66*bend
+    const weight=(.72+.14*tile)*Math.min(1,.34+.46*length)
     function point(t,offset,dy,k,u,v,l) {
       const d=length*t
       const h=y-drop*t-4*t*(1-t)*length*curl
       offset+=bend*t*t
       vertex(x*d+offset*z,h+dy,z*d-offset*x,k,u,v,l*light)
+      flex.push(x*reach+sweep*z,y-.66*drop-.9*length*curl,z*reach-sweep*x,t*weight)
     }
     let n=pos.length/3
     // Stagger the lobes along the rib. Reverse the texture with the bend
@@ -252,6 +261,7 @@ function crown(boughs) {
   g.setAttribute('position',new THREE.Float32BufferAttribute(pos,3))
   g.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2))
   g.setAttribute('color',new THREE.Float32BufferAttribute(colors,3))
+  g.setAttribute('bough',new THREE.Float32BufferAttribute(flex,4))
   g.setIndex(idx)
   g.computeVertexNormals()
   return g
@@ -268,6 +278,41 @@ function boughShade(shader){
     if(!gl_FrontFacing){
       float snow=smoothstep(.085,.51,sampledDiffuseColor.g);
       diffuseColor.rgb*=mix(vec3(.96),vec3(.32,.4,.46),snow);
+    }`)
+}
+
+// A passing sleeve deflects the loaded spray. A trunk strike also excites
+// the surrounding tiers. The same vertices cast the alpha-tested shadow.
+function flexBoughs(shader){
+  shader.vertexShader=`
+    attribute vec4 bough;
+    attribute mat4 boughWave;
+    attribute vec4 crownWind;
+    vec3 bendBough(vec4 touch,vec4 impulse){
+      vec3 d=bough.xyz-touch.xyz;
+      float r2=dot(d,d);
+      float gain=touch.w>0. ? .76/(1.+.46*r2)+.24/(1.+.13*d.y*d.y)
+                           : 1.-smoothstep(.09,2.65,r2);
+      vec2 axis=bough.xz*inversesqrt(max(.02,dot(bough.xz,bough.xz)));
+      // Unloading lifts the drooping rib along a shallow arc. Limit
+      // stretching along the rib while preserving the sideways push.
+      float along=dot(axis,impulse.xz);
+      vec3 move=impulse.xyz;
+      move.y+=.12*along+impulse.w*dot(axis,vec2(.8,.6));
+      move.xz+=(.41*move.y-.96*along)*axis;
+      return move*(gain*bough.w);
+    }
+  `+shader.vertexShader.replace('#include <begin_vertex>',`#include <begin_vertex>
+    // The trunk bows above the contact zone. Its outer sprays catch
+    // shorter pulses, with opposite lift on opposite sides of the crown.
+    float exposed=smoothstep(1.45,3.8,position.y*instanceMatrix[1].y);
+    float h=clamp((position.y-1.7)/8.3,0.,1.);
+    transformed.xz+=crownWind.xy*(exposed*h*h);
+    transformed.y+=exposed*(dot(bough.xz,crownWind.zw)*bough.w
+      -.22*h*dot(position.xz,crownWind.xy));
+    if(boughWave[0].w!=0.&&bough.w>0.){
+      transformed+=bendBough(boughWave[0],boughWave[1]);
+      if(boughWave[2].w!=0.)transformed+=bendBough(boughWave[2],boughWave[3]);
     }`)
 }
 
@@ -353,6 +398,9 @@ function transition(material,card,focus,beam) {
       float start=${lodStart}.+${lodScale}.*instanceMatrix[1].y;
       blend=smoothstep(start,start+${lodSpan}.,range);
       ${card?`
+        // Retire a card before it reaches the outer edge of the pool.
+        // The pool can be up to a few metres ahead or behind on a seek.
+        blend*=1.-smoothstep(484.,542.,range);
         vMapUv.x=.25*(vMapUv.x+azimuth);
         vec3 axis=normalize(vec3(cameraPosition.z-trunk.z,0.,trunk.x-cameraPosition.x));
         vec3 vertex=trunk+axis*transformed.x*length(instanceMatrix[0].xz)+instanceMatrix[1].xyz*transformed.y;
@@ -360,20 +408,37 @@ function transition(material,card,focus,beam) {
         gl_Position=projectionMatrix*mvPosition;`:`
         #include <project_vertex>
         screenTree=1.;
-        if(forestCenter.w>.5&&range<22.){
-          // Both chase cameras can pass behind a foreground spruce.
-          // Keeping the trunk and its branches together avoids a circular
-          // hole in the nearest crown. Leave the snow shadow untouched.
+        if(abs(forestCenter.w)>.5&&range<22.){
           vec2 arm=forestCenter.xz-cameraPosition.xz;
           float reach=max(.1,length(arm));
           vec2 direction=arm/reach,relative=trunk.xz-cameraPosition.xz;
           float along=dot(relative,direction);
           float across=length(relative-along*direction);
-          float zone=smoothstep(-3.,.5,along)*(1.-smoothstep(reach-3.2,reach-.3,along));
-          float radius=1.35+1.1*length(instanceMatrix[0].xz);
-          screenTree=1.-zone*(1.-smoothstep(radius-.65,radius+1.4,across));
-          // All vertices share this value. Clip the fully hidden crown
-          // before sampling its many layers of needles.
+          if(forestCenter.w<0.){
+            // In a photo keep the trunk and its crown together if the
+            // trunk itself crosses the sight line. Preserve side trees.
+            float t=clamp(along/reach,0.,1.);
+            float height=mix(cameraPosition.y,forestCenter.y,t)-trunk.y;
+            float zone=smoothstep(-1.,.2,along)*(1.-smoothstep(reach-1.2,reach-.1,along));
+            float radius=.19*length(instanceMatrix[0].xz)+.42*max(.25,t);
+            if(height>-.3&&height<10.*instanceMatrix[1].y)
+              screenTree=1.-zone*(1.-smoothstep(radius-.13,radius+.15,across));
+            // The main fan and drooping sprays share a centre. Clear a
+            // whole spray in front of the rider without cutting its rib.
+            if(bough.y>0.){
+              vec3 rider=-(viewMatrix*vec4(forestCenter.xyz,1.)).xyz;
+              vec3 spray=-(modelViewMatrix*(instanceMatrix*vec4(bough.xyz,1.))).xyz;
+              float depth=spray.z/max(1.,rider.z);
+              float gap=length((spray.xy-rider.xy*depth)*vec2(1.,.64))/max(.58,depth);
+              float behind=smoothstep(-.38,.31,spray.z-rider.z);
+              screenTree*=mix(smoothstep(.9,1.42,gap),1.,behind);
+            }
+          }else{
+            // Chase cameras need a wider margin for fast passes.
+            float zone=smoothstep(-3.,.5,along)*(1.-smoothstep(reach-3.2,reach-.3,along));
+            float radius=1.35+1.1*length(instanceMatrix[0].xz);
+            screenTree=1.-zone*(1.-smoothstep(radius-.65,radius+1.4,across));
+          }
           if(screenTree<.005)gl_Position=vec4(2.,2.,2.,1.);
         }`}`)
     shader.fragmentShader=common+shader.fragmentShader.replace('#include <alphatest_fragment>',`
@@ -388,16 +453,24 @@ function transition(material,card,focus,beam) {
         // Peel away needles between the lens and the skier. Never
         // remove a trunk ahead of the skier from the steering view.
         if(vViewPosition.z<20.){
+          bool photo=forestCenter.w<0.;
           vec3 rider=-(viewMatrix*vec4(forestCenter.xyz,1.)).xyz;
           float show=smoothstep(.72,1.72,vViewPosition.z);
           if(rider.z>1.5&&vViewPosition.z<rider.z+.25){
             float depth=vViewPosition.z/rider.z;
             vec2 offset=vViewPosition.xy-rider.xy*depth;
             float distance=length(offset*vec2(1.,.63))/max(.58,depth);
-            float center=min(screenTree,smoothstep(.79,1.55,distance/(1.+forestCenter.w)));
-            show*=mix(center,1.,smoothstep(-.45,.25,vViewPosition.z-rider.z));
+            float center=min(screenTree,smoothstep(.79,photo?1.22:1.55,distance/(1.+max(0.,forestCenter.w))));
+            show*=mix(center,1.,smoothstep(photo?-.14:-.45,.25,vViewPosition.z-rider.z));
           }
-          if(${msaa}&&forestCenter.w>.5){
+          if(photo){
+            // The live pixel mask is conspicuous in a still. Use sample
+            // coverage at the remaining tips or clip on single-sample GPUs.
+            show=min(show,screenTree);
+            if(show<.32)discard;
+            if(${msaa})diffuseColor.a*=smoothstep(.32,.77,show);
+            else if(show<.54)discard;
+          }else if(${msaa}&&forestCenter.w>.5){
             if(show<.15)discard;
             diffuseColor.a*=smoothstep(.15+.15*threshold,.85+.15*threshold,show);
           }else if(show<=threshold)discard;
@@ -407,6 +480,7 @@ function transition(material,card,focus,beam) {
     if(card)shader.fragmentShader=shader.fragmentShader.replace('#include <map_fragment>',
       'diffuseColor*=texture2D(map,vMapUv,-.43);')
     else{
+      flexBoughs(shader)
       boughShade(shader)
       lightSurface(shader,beam)
     }
@@ -429,7 +503,7 @@ export function forestLayout(world) {
   const field=groveField(random)
   const trees=[], obstacles=[]
   const sites=lodgeSites(world)
-  const valley=world.index===1, icefall=world.index===2
+  const icefall=world.index===1
   const bed=world.pisteBed??world.height
   const surface={}
   function plant(x,s,size,variant,ground=bed(x,s)) {
@@ -488,7 +562,7 @@ export function forestLayout(world) {
       [27,-1,2.6,10,0],[33,-1,3,4,2],[45,1,3,7,3],[49,1,5,4.5,2]
     ])plant(world.center(s)+side*(world.width(s)+gap),s,size,variant)
   }
-  const grid=valley?4.65:5.1
+  const grid=5.1
   for(let s0=-75;s0<world.length+245;s0+=grid) {
     for(let x0=-269;x0<269;x0+=grid) {
       const x=x0+grid*(.11+.78*random()),s=s0+grid*(.11+.78*random())
@@ -497,17 +571,17 @@ export function forestLayout(world) {
       const grove=field(x/47,s/67)*.66+field(x/16,s/21)*.34
       const cover=smooth((grove-.28)*2.55)
       // At Icefall the exposed headwall gives way to sheltered trees lower
-      // down. Pine Valley stays wooded right up to the lift.
+      // down.
       const descent=icefall?smooth((s-135+110*(grove-.5))/715):1
       const opening=world.index===0?(1-smooth((s-105)/155))*(1-smooth((Math.abs(x)-32-.13*s)/33)):0
-      const band=1-smooth((dx-(valley?99:62)+40*(.5-grove))/68)
-      const density=valley?.33+.56*cover:.045+.71*cover
+      const band=1-smooth((dx-62+40*(.5-grove))/68)
+      const density=.045+.71*cover
       if(random()>=density*descent*band*(1-opening))continue
       const y=bed(x,s)
       const altitude=y-world.base(s)
-      const shelter=1-smooth((altitude-(valley?28:12)+13*(.5-grove))/16)
+      const shelter=1-smooth((altitude-12+13*(.5-grove))/16)
       if(random()>=shelter)continue
-      const size=(2.8+(valley?14.8:12.4)*random()**.88)
+      const size=(2.8+12.4*random()**.88)
         *(.38+.62*descent)*(.52+.48*shelter)*(.81+.19*cover)
       if(dx<Math.max(1.7,size*.22))continue
       const variant=size<4.5?2:Math.floor(random()*species.length)
@@ -518,15 +592,26 @@ export function forestLayout(world) {
   return {trees,obstacles}
 }
 
-export function createForest(scene,world) {
-  const {trees,obstacles}=forestLayout(world)
-  const map=branchMap()
+// The colour atlas needs a canvas, so prepare it on the main thread
+// while the workers are sampling the snow and distant mountain light.
+export function prepareForest(world){
+  return {...forestLayout(world),map:branchMap(),models:forestGeometry()}
+}
+
+export function createForest(scene,world,prepared=prepareForest(world)) {
+  const {trees,obstacles,map,models}=prepared
   const mat=new THREE.MeshLambertMaterial({
     map, vertexColors:true, alphaTest:.27, side:THREE.DoubleSide,
     shadowSide:THREE.DoubleSide
   })
   const focus={value:new THREE.Vector4()}
   transition(mat,false,focus,scene.userData.beam)
+  const depth=new THREE.MeshDepthMaterial({depthPacking:THREE.RGBADepthPacking})
+  depth.onBeforeCompile=flexBoughs
+  mat.addEventListener('dispose',function dispose(){
+    mat.removeEventListener('dispose',dispose)
+    depth.dispose()
+  })
   const near=[],far=[]
   const group=new THREE.Group()
   group.name='Spruce glades'
@@ -538,13 +623,21 @@ export function createForest(scene,world) {
     mesh.setColorAt(0,new THREE.Color())
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
     mesh.instanceColor.setUsage(THREE.DynamicDrawUsage)
-    if(!close)g.setAttribute('azimuth',new THREE.InstancedBufferAttribute(
+    if(close){
+      mesh.customDepthMaterial=depth
+      mesh.userData.trees=[]
+      // Two pairs of vec4 per instance. A brush can still be ringing
+      // when the skier reaches the trunk a fraction of a second later.
+      g.setAttribute('boughWave',new THREE.InstancedBufferAttribute(
+        new Float32Array(capacity*16),16).setUsage(THREE.DynamicDrawUsage))
+      g.setAttribute('crownWind',new THREE.InstancedBufferAttribute(
+        new Float32Array(capacity*4),4).setUsage(THREE.DynamicDrawUsage))
+    }else g.setAttribute('azimuth',new THREE.InstancedBufferAttribute(
       new Float32Array(capacity),1).setUsage(THREE.DynamicDrawUsage))
     mesh.count=0
     group.add(mesh)
     return mesh
   }
-  const models=forestGeometry()
   const distant=cardAtlas(scene,models,mat,focus)
   for(const [i,model] of models.entries()) {
     near.push(pool(model,mat,160,true))
@@ -556,6 +649,7 @@ export function createForest(scene,world) {
   function add(mesh,tree) {
     if(mesh.count>=mesh.instanceMatrix.count)return
     mesh.setMatrixAt(mesh.count,tree.matrix)
+    if(mesh.castShadow)mesh.userData.trees.push(tree)
     mesh.geometry.attributes.azimuth?.setX(mesh.count,tree.azimuth)
     let tint=tree.tint
     if(shadowAt && !mesh.castShadow) {
@@ -567,12 +661,17 @@ export function createForest(scene,world) {
   }
   const all=[...near,...far]
   let lastZ=-Infinity,lastX=-Infinity,first=0,lastBehind
-  function update(s,x=world.center(s),y=world.height(x,s),behind=105,chase=false) {
-    focus.value.set(x,y+.87,-s,chase?1:0)
-    if(Math.abs(s-lastZ)<3 && Math.abs(x-lastX)<3 && weather===scene.userData.weather && behind===lastBehind)return
+  function update(s,x=world.center(s),y=world.height(x,s),behind=105,view=false) {
+    focus.value.set(x,y+.87,-s,view==='photo'?-1:view?1:0)
+    // Pool membership also selects the shadow casters. Anchor its cells
+    // to the slope so seeking from either direction selects the same set.
+    s=Math.round(s/3)*3
+    x=Math.round(x/3)*3
+    if(s===lastZ&&x===lastX&&weather===scene.userData.weather&&behind===lastBehind)return
     weather=scene.userData.weather
     lastZ=s; lastX=x; lastBehind=behind
     for(const m of all)m.count=0
+    for(const m of near)m.userData.trees.length=0
     while(first>0 && trees[first-1].s>=s-behind)first--
     while(first<trees.length && trees[first].s<s-behind)first++
     for(let i=first;i<trees.length;i++) {
@@ -591,6 +690,62 @@ export function createForest(scene,world) {
       }
     }
   }
+  // Resolve wind once per nearby tree. The atlas is still, so bring each
+  // crown back to rest before its silhouette starts blending into a card.
+  const gust={}
+  function sway(mesh,t){
+    const wind=mesh.geometry.attributes.crownWind
+    for(let i=0;i<mesh.count;i++){
+      const {x,s,matrix}=mesh.userData.trees[i]
+      const e=matrix.elements,scale=e[5]
+      const range=Math.sqrt((x-focus.value.x)**2+(s+focus.value.z)**2)
+      const weight=smooth((lodStart+lodScale*scale-range)/lodSpan)
+      if(!weight){wind.setXYZW(i,0,0,0,0);continue}
+      mountainWind(t-.18*scale,weather,x,s,gust)
+      // Convert the displacement to local axes, undoing tree width.
+      const phase=1.78*x+.81*s+t*(2.1-.47*scale)
+      const gain=(.071+.018*Math.sin(phase))*weight*scale/(e[0]**2+e[2]**2)
+      const flutter=.068*weight*gust.power
+      wind.setXYZW(i,gain*(e[0]*gust.x+e[2]*gust.z),gain*(e[8]*gust.x+e[10]*gust.z),
+        flutter*Math.sin(phase*2.37),flutter*Math.cos(phase*2.83))
+    }
+    wind.clearUpdateRanges()
+    wind.addUpdateRange(0,mesh.count*4)
+    wind.needsUpdate=true
+  }
+  // Rebuild the active impulses from absolute time, including on a seek.
+  // Tree identity survives changes to the near pool's order and membership.
+  const inverse=new THREE.Matrix4(),point=new THREE.Vector3(),push=new THREE.Vector3()
+  let active=0
+  function shake(events,t){
+    for(const mesh of near)if(mesh.count)sway(mesh,t)
+    const previous=active
+    active=0
+    for(let i=0;i<near.length;i++)if(previous&(1<<i))near[i].geometry.attributes.boughWave.array.fill(0)
+    for(let i=events.length-1;i>=0;i--){
+      const event=events[i],age=t-event.time
+      if(age>=1.6)break
+      if(age<=0||!event.strength)continue
+      const {tree,hit,dx,dz,x,y,z,seed}=event
+      const mesh=near[tree.variant],slot=mesh.userData.trees.indexOf(tree)
+      if(slot<0)continue
+      const data=mesh.geometry.attributes.boughWave.array
+      let j=slot*16
+      if(data[j+3])j+=8
+      if(data[j+3])continue
+      active|=1<<tree.variant
+      inverse.copy(tree.matrix).invert()
+      point.set(x,y,z).applyMatrix4(inverse).toArray(data,j)
+      data[j+3]=hit?1:-1
+      const phase=age*((hit?15:19)+1.7*Math.sin(seed*11.3))
+      const decay=event.strength*Math.exp(-(hit?2.9:3.9)*age)*smooth((1.6-age)/.32)
+      push.set(dx,0,dz).transformDirection(inverse).multiplyScalar(.49*decay*Math.sin(phase))
+      push.y=.34*decay*Math.sin(phase*1.21)
+      push.toArray(data,j+4)
+      data[j+7]=.15*decay*Math.sin(phase*1.62)
+    }
+    for(let i=0;i<near.length;i++)if((previous|active)&(1<<i))near[i].geometry.attributes.boughWave.needsUpdate=true
+  }
   update(0)
-  return {obstacles,update}
+  return {obstacles,update,trees,models,shake}
 }

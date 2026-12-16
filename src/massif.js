@@ -1,50 +1,30 @@
-import {headwall} from './headwall.js'
-import {lightCeiling,celestial} from './sunpath.js'
+import {celestial} from './sunpath.js'
 import * as T from 'three'
 import dem from '../assets/massif.bin'
 import {snowfallFog} from './mist.js'
-import {hamlets} from './hamlets.js'
+import {width,height,altitude,horizonMaps} from './horizon.js'
 
 // The source raster contains the Mont Blanc massif and the Chamonix valley.
 // Set the playable ridges in front of it, with different lines of sight.
 // Positions in this layer are local metres relative to the start, +s south.
-const width=1025,height=897
 const views=[
   [8150,2980,3250,.91],
-  [12100,2700,3100,.93],
   [5010,3730,3530,.91],
-  [9460,1050,2700,.95],
 ]
-function altitude(dem,i){return (dem[i*4]+256*dem[i*4+1])*.25}
 
-// Precompute relief normals including sub-grid ambient shade. Keep the
-// original sample density in the material even if the mesh is coarser.
-let lower,upper,valley
-function prepare(dem,width,height){
-  const rgba=new Uint8Array(width*height*4)
-  for(let j=0;j<height;j++){
-    for(let i=0;i<width;i++){
-      const c=j*width+i, z=altitude(dem,c)
-      const x=altitude(dem,c+(i>0?-1:0))-altitude(dem,c+(i<width-1?1:0))
-      const y=altitude(dem,c+(j<height-1?width:0))-altitude(dem,c-(j>0?width:0))
-      const length=Math.hypot(x,50,y)
-      let valley=0
-      if(i>12&&i<width-12&&j>12&&j<height-12){
-        for(const d of [3,12]){
-          const sum=altitude(dem,c-d)+altitude(dem,c+d)+altitude(dem,c-d*width)+altitude(dem,c+d*width)
-          valley+=(sum*.25-z)/d
-        }
-      }
-      rgba.set([128+127*x/length,127.5+6375/length,128+127*y/length,
-        Math.max(15,Math.min(255,185-valley*7))],4*c)
-    }
-  }
-  const relief=filtered(rgba,width,height)
+let terrain
+export function installHorizon(data){
+  // A late worker response must not replace maps already in use.
+  if(terrain||!data)return
+  const relief=filtered(data.relief,width,height)
   const horizon=filtered(dem,width,height)
-  const ceiling=new T.DataTexture(lightCeiling(dem,width,height,25),width,height)
+  const ceiling=new T.DataTexture(data.ceiling,width,height)
   ceiling.minFilter=ceiling.magFilter=T.LinearFilter
   ceiling.needsUpdate=true
-  return {dem,width,height,relief,horizon,ceiling}
+  // The valley covers 12800 by 3200 metres at 6.25 metres per pixel.
+  const valley=filtered(data.hamlets,2048,512)
+  valley.anisotropy=4
+  terrain={relief,horizon,ceiling,valley}
 }
 
 function filtered(data,width,height){
@@ -57,36 +37,16 @@ function filtered(data,width,height){
 }
 
 export function massif(scene,world,weather,grain,clock){
-  if(!lower){
-    lower=prepare(dem,width,height)
-    const floor=hamlets()
-    valley=filtered(floor.data,floor.width,floor.height)
-    valley.anisotropy=4
-  }
-  range(scene,world,weather,grain,clock,lower,views[world.index],false)
-  if(world.freeride){
-    if(!upper){
-      const wall=headwall(dem,width)
-      upper=prepare(wall.data,wall.width,wall.height)
-      upper.view=wall.view
-    }
-    const back=new T.Group()
-    range(back,world,weather,grain,clock,upper,upper.view,true)
-    scene.add(back)
-    return back
-  }
-}
-
-function range(scene,world,weather,grain,clock,field,view,uphill){
-  const {dem,width,height,relief,horizon,ceiling}=field
-  const [east,north,datum,scale]=view
+  if(!terrain)installHorizon(horizonMaps(dem))
+  const {relief,horizon,ceiling,valley}=terrain
+  const [east,north,datum,scale]=views[world.index]
   const ridge=world.index===0
   const uniforms={relief:{value:relief},horizon:{value:horizon},weather,clock,grain:{value:grain}}
   uniforms.ceiling={value:ceiling}
   uniforms.valley={value:valley}
   uniforms.demGrid={value:new T.Vector4(1/(25*scale*width),-1/(25*scale*height),datum,scale)}
   const mat=new T.ShaderMaterial({side:T.BackSide,uniforms,
-    defines:ridge?{CLOUD_RIDGE:1}:uphill?{HEADWALL:1}:{},
+    defines:ridge?{CLOUD_RIDGE:1}:{},
     vertexShader:`
       varying vec3 site;
       varying vec2 st;
@@ -246,19 +206,12 @@ function range(scene,world,weather,grain,clock,field,view,uphill){
         vec4 ice=mineral(face*vec3(.132,.077,.12)+slab.yxz*1.56,blend);
         vec4 scree=mineral(face*.38,blend);
         float cliff=1.-smoothstep(.56,.775,n.y+.44*macro.g+.32*slab.b+.21*ice.x+.16*scree.z);
-        #ifdef HEADWALL
-        float visibility=1.-smoothstep(.031,.69,tanElevation.z);
-        #else
         float visibility=1.-smoothstep(.651,.676,tanElevation.z);
-        #endif
         if(amber||night){
           vec4 h=texture2D(ceiling,st);
           float shadow=dot((night?h.ba:h.rg)-tanElevation.rg,vec2(63.75,16320.));
           visibility=1.-smoothstep(2.,44.,shadow);
         }
-        #ifdef HEADWALL
-        cliff*=1.-.68*smoothstep(.27,.64,n.y+macro.a*.39+slab.r*.32);
-        #endif
         vec3 N=normalize(n+(.24+.42*cliff)*(slab.xyz+.81*ice.rgb+.47*scree.rgb));
         float direct=clamp(dot(N,light)*1.27+.085,0.,1.)*visibility;
         // Diffuse light along high, exposed ridges.
@@ -279,8 +232,7 @@ function range(scene,world,weather,grain,clock,field,view,uphill){
         vec3 albedo=mix(vec3(.98,1.,1.),rock,cliff);
         vec3 color=albedo*(sky*(.71+n.y*.32)+sun*direct)*lit;
         float d=distance(cameraPosition,site);
-        #ifndef HEADWALL
-        // Share a single valley floor between all four approaches. Keep
+        // Share a single valley floor between both approaches. Keep
         // the lamps on their terraces even in off-axis replay shots.
         float altitude=dot(tanElevation.rg,vec2(63.75,16320.));
         vec2 xy=(st*vec2(${width}.,${height}.)-.5)*25.-vec2(6000.,3300.);
@@ -304,19 +256,10 @@ function range(scene,world,weather,grain,clock,field,view,uphill){
             color+=warm*lamps*(night?1.91:1.08);
           }
         }
-        #endif
         float air=1.-exp(-.000038*d);
         float mist=1.-smoothstep(-1600.,210.,site.y+.52*(d-9500.)*.09+macro.x*65.);
         color=mix(color,fog,clamp(.37*air+.46*mist,0.,.95));
-        #ifdef HEADWALL
-        float haze=.08+.38*(1.-smoothstep(260.,3560.,site.y));
-        float plume=1.-smoothstep(.19,1.1,abs((site.y-2345.)*.0031+macro.g*.39+slab.z*.16));
-        float frost=smoothstep(-.26,.18,macro.b*.79+slab.r*.39+ice.g*.3);
-        haze+=.105*plume*frost;
-        color=mix(color,fog,haze);
-        #else
         color*=1.-.19*(1.-smoothstep(1180.,1720.,altitude))*(1.-.54*clearing);
-        #endif
         vec3 ray=normalize(site-cameraPosition);
         #ifdef CLOUD_RIDGE
         color=inversion(color,ray,light,d);
@@ -353,11 +296,9 @@ function range(scene,world,weather,grain,clock,field,view,uphill){
         for(let i=x;i<=x+tile;i+=step){
           const X=(i*25-east)*scale,S=(j*25-north)*scale
           let Y=(altitude(dem,j*width+i)-datum)*scale
-          if(!uphill){
-            const d=Math.hypot(X,Math.max(0,S-world.length),Math.min(S,0))
-            const cut=T.MathUtils.smoothstep(d,640,2850)
-            Y=T.MathUtils.lerp(Math.min(-420-world.drop*.86,Y),Y,cut)
-          }
+          const d=Math.hypot(X,Math.max(0,S-world.length),Math.min(S,0))
+          const cut=T.MathUtils.smoothstep(d,640,2850)
+          Y=T.MathUtils.lerp(Math.min(-420-world.drop*.86,Y),Y,cut)
           position.setXYZ(k,X,Y,-S)
           uv.setXY(k++,(i+.5)/width,(j+.5)/height)
         }

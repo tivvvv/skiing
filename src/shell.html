@@ -8,10 +8,11 @@
 <style>/*STYLE*/</style>
 </head>
 <body data-mode="menu">
+<div id="game" inert>
 <canvas id="view"></canvas>
 <canvas id="depthPreview" width="1" height="1" hidden></canvas>
 <div id="shade"></div><div id="impact"></div>
-<div class="brand only-menu"><svg viewBox="0 0 62 40" fill="currentColor"><path d="M0 36 23 3l9 13-6 8-3-5L11 36zm19 0L42 3l20 33H50l-9-17-5 8h5l5 9z"/></svg><div>ALPENGLOW<small>雪 线 之 上</small></div></div>
+<div class="brand"><svg viewBox="0 0 62 40" fill="currentColor"><path d="M0 36 23 3l9 13-6 8-3-5L11 36zm19 0L42 3l20 33H50l-9-17-5 8h5l5 9z"/></svg><div>ALPENGLOW<small>雪 线 之 上</small></div></div>
 <div class="toolbar">
   <div class="kit only-menu">
     <span id="weather"></span>
@@ -25,9 +26,10 @@
   <button class="circle playing" id="pause" aria-label="暂停" title="暂停 Esc" data-svg="pause"></button>
 </div>
 <main class="only-menu">
-  <div class="category"><b id="index">01</b><span class="slash">/</span> <span id="total">04</span> <i></i><span id="slug"></span></div>
+  <div class="category"><b id="index">01</b><span class="slash">/</span> <span id="total">02</span> <i></i><span id="slug"></span></div>
   <h1 id="name">云海之脊</h1>
   <div class="stats"><span id="level"></span><em></em><span><i data-svg="route"></i><span id="length"></span></span><em></em><span><i data-svg="drop"></i><span id="drop"></span></span></div>
+  <div id="opponent"></div>
   <div class="actions">
     <button class="primary" id="start">开始滑行 <i data-svg="fast"></i></button>
     <button id="prev" class="square" aria-label="上一条雪道" title="上一条雪道 ←" data-svg="left"></button>
@@ -37,7 +39,8 @@
 </main>
 <div class="keys only-menu keyboard-tips">
   <span><kbd>A</kbd><kbd>D</kbd>转弯</span>
-  <span><kbd>W</kbd>加速</span><span><kbd>S</kbd>刹车</span><span><kbd>空格</kbd>跳跃</span>
+  <span><kbd>W</kbd>加速</span><span><kbd>Shift</kbd>冲刺</span><span><kbd>S</kbd>刹车</span><span><kbd>空格</kbd>跳跃</span>
+  <span><kbd>X</kbd>后空翻</span>
   <span><kbd>Z</kbd>切换视角</span>
 </div>
 <div class="keys only-menu pad-tips">
@@ -48,9 +51,9 @@
 <section class="playing" id="hud">
   <div class="toprun">
     <div><b id="current"></b><i data-svg="flag"></i><span id="gate"></span></div>
-    <div class="progress"><div id="bar"></div></div>
+    <div class="progress"><div id="bar"></div><div id="splitMarks"></div><i id="rivalMark"></i></div>
+    <div class="duel"><span id="race"></span><span id="style"></span></div>
     <div id="crossing"></div>
-    <div id="edge"><div class="lean"><i></i></div><span id="turn"></span></div>
   </div>
   <div class="clock"><span id="time">00:00.00</span><small id="toend"></small></div>
   <div class="speedo">
@@ -59,25 +62,35 @@
   </div>
   <div id="notice"></div>
   <div id="help">
-    <span class="keyboard-tips">A / D 转向 | W 撑杖 / 收身 | Shift 后压 | S 刹车 | 空格 跳跃 | Z 视角 | V 回看与拍照 | R 复位 | H 净屏</span>
-    <span class="pad-tips">左摇杆转向 | RT 加速 | LT 刹车 | LB 后压 | A 跳跃 | Y 视角 | RB 回看与拍照 | X 复位 | B 净屏 | 菜单键暂停</span>
+    <span class="keyboard-tips">X 后空翻 | C 前空翻 | Q / E 转体 | G 抓板 | V 回看 | R 复位 | H 净屏</span>
+    <span class="pad-tips">左摇杆转向 | RT 加速 | LT 刹车 | A 跳跃 | 右摇杆特技 / 按下抓板 | RB 回看 | X 复位</span>
   </div>
   <div id="minimap"><canvas width="320" height="500" id="map"></canvas><div><i data-svg="peak"></i><span id="alt"></span></div></div>
 </section>
 <section id="studio" aria-label="回看与拍照">
   <div id="grid"></div>
-  <div class="photo-title"><strong>回看与拍照</strong><span id="shotInfo"></span></div>
-  <div id="film" role="group" aria-label="滑行回看" hidden>
-    <button id="playback" title="播放回看 P" aria-pressed="false"><i data-svg="play"></i>回看</button>
-    <input type="range" id="scrub" min="0" max="10000" value="10000" step="1" aria-label="选择回看时间">
-    <span id="offset"></span>
-    <button id="playRate" title="切换回看速度 T" aria-label="切换回看速度">0.5×</button>
-  </div>
-  <div class="photo-actions">
-    <button id="aperture" class="circle" aria-label="浅景深" aria-pressed="false" title="浅景深 B" data-svg="iris"></button>
-    <button id="gridSwitch" class="circle" aria-label="构图网格" aria-pressed="false" title="构图网格 G" data-svg="grid"></button>
-    <button id="hidePhoto" class="circle" aria-label="隐藏界面" title="隐藏界面 H" data-svg="eye"></button>
-    <button id="leavePhoto" title="返回 Esc"><i data-svg="play"></i><span>继续滑行</span></button>
+  <div class="photo-head">
+    <div id="film" role="group" aria-label="滑行回看" hidden>
+      <button id="playback" title="播放回看 P" aria-pressed="false"><i data-svg="play"></i>回看</button>
+      <div class="film-track">
+        <input type="range" id="scrub" min="0" max="10000" value="10000" step="1" aria-label="选择回看时间">
+        <div id="trickMarks" aria-hidden="true"></div>
+      </div>
+      <span id="offset"></span>
+      <button id="playRate" title="切换回看速度 T" aria-label="切换回看速度">0.5×</button>
+      <button id="trickFrame" aria-keyshortcuts="K" hidden>
+        <i data-svg="highlight"></i><span id="trickLabel"></span><span id="trickPoints"></span>
+        <span id="trickCount"></span><kbd class="keyboard-tips">K</kbd><kbd class="pad-tips">L3</kbd>
+      </button>
+    </div>
+    <div class="photo-title"><strong>回看与拍照</strong><span id="shotInfo"></span></div>
+    <div class="photo-actions">
+      <button id="aperture" class="circle" aria-label="浅景深" aria-pressed="false" title="浅景深 B" data-svg="iris"></button>
+      <button id="tracking" class="circle" aria-label="追拍" aria-pressed="false" title="追拍 M" data-svg="tracking"></button>
+      <button id="gridSwitch" class="circle" aria-label="构图网格" aria-pressed="false" title="构图网格 G" data-svg="grid"></button>
+      <button id="hidePhoto" class="circle" aria-label="隐藏界面" title="隐藏界面 H" data-svg="eye"></button>
+      <button id="leavePhoto" title="返回 Esc"><i data-svg="play"></i><span>继续滑行</span></button>
+    </div>
   </div>
   <div class="photo-dock">
     <div class="photo-tools">
@@ -106,12 +119,23 @@
   <div class="steer" role="group" aria-label="左右滑动控制转向幅度">
     <button data-key="KeyA" data-svg="left" aria-label="向左"></button><i></i><button data-key="KeyD" data-svg="right" aria-label="向右"></button>
   </div>
-  <div class="actions-touch"><button class="rear" data-key="ShiftLeft">后压</button><button data-key="Space">跳跃</button><button data-key="KeyS">刹车</button><button data-key="KeyW">加速</button></div>
+  <div class="actions-touch tricks" role="group" aria-label="空中特技">
+    <button data-key="KeyQ">左转</button><button data-key="KeyE">右转</button>
+    <button data-key="KeyG">抓板</button><button data-key="KeyC">前翻</button><button data-key="KeyX">后翻</button>
+  </div>
+  <div class="actions-touch"><button data-key="Space">跳跃</button><button data-key="KeyS">刹车</button><button data-key="KeyW">加速</button></div>
 </div>
 <div class="overlay" id="overlay" hidden>
+  <div id="finishStamp" aria-hidden="true"><span id="finishCourse"></span><strong id="finishTime"></strong></div>
   <section id="panel" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
     <span class="cap" id="sub"></span><h2 id="modalTitle"></h2>
-    <div id="result"></div>
+    <div id="result">
+      <table aria-label="分段计时">
+        <thead><tr><th>计时点</th><th>本次用时</th><th id="rivalName"></th><th>差距</th></tr></thead>
+        <tbody id="splits"></tbody>
+      </table>
+      <div id="stats"></div>
+    </div>
     <div id="options">
       <label>滑行视角<select id="camSelect"><option>跟随</option><option>远景</option><option>第一人称</option></select></label>
       <label>转向辅助<input type="checkbox" id="assist" checked></label>
@@ -122,9 +146,14 @@
       <button class="primary" id="continue"></button>
       <button id="pausePhoto"><i data-svg="camera"></i>回看与拍照</button>
     </div>
-    <div class="foot"><button id="recover">回到雪道</button><button id="again">重新出发</button><button id="home">选择雪道</button></div>
+    <div class="foot">
+      <button id="recover">回到雪道</button><button id="again">重新出发</button>
+      <button id="saveFinish" title="保存冲线照 PNG"><i data-svg="download"></i><kbd class="pad-tips" aria-hidden="true">Y</kbd><span role="status">保存冲线照</span></button>
+      <button id="home">选择雪道</button>
+    </div>
     <div class="pad-tips panel-tips"><kbd>A</kbd>确认<span><kbd>X</kbd>重开</span><span><kbd>B</kbd>选道</span></div>
   </section>
+</div>
 </div>
 <div id="loading"><div class="loadMark">ALPENGLOW</div><span id="status">正在准备雪场...</span></div>
 <script>/*SCRIPT*/</script>

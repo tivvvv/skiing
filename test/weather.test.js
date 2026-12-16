@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {PerspectiveCamera,Scene,Vector3} from 'three'
 import {flakes} from '../src/weather.js'
+import {mountainWind} from '../src/wind.js'
 import {sessionSettings,nextWeather} from '../src/session.js'
 
 test('each page draws a preview and all four skies are equally likely',t=>{
@@ -113,8 +114,33 @@ test('replay seeks and aperture samples only blur snow by its own motion',()=>{
         assert.deepEqual(wind.value,gust)
       }
     }
-    frame(.07,.8,.04,860,mode)
+    // A cut to a distant live camera still resets the streaks.
+    frame(.07,28,.04,860,mode)
     assert.equal(motion.value.lengthSq()+spin.value.lengthSq(),0)
+  }
+})
+
+test('a trick close-up and a pause leave the live snow streaks identical to an uninterrupted run',()=>{
+  for(const mode of [0,1,2]){
+    const direct=fixture(),replay=fixture()
+    const live=(rig,i)=>rig.frame(12+i/60,9*i/60,.77*i/60,860,mode)
+    for(let i=0;i<30;i++){
+      live(direct,i)
+      live(replay,i)
+      assert.deepEqual(replay.motion.value,direct.motion.value)
+      assert.deepEqual(replay.spin.value,direct.spin.value)
+      if(i!==10&&i!==20)continue
+      assert.ok(direct.motion.value.length()>1&&direct.spin.value.length()>.5)
+      for(const t of [8,10,8,8.01,8.01,9,7]){
+        replay.frame(t,22-t,2-t,1800,mode,true)
+        assert.equal(replay.motion.value.lengthSq()+replay.spin.value.lengthSq(),0)
+      }
+      if(i===20){
+        live(replay,i)
+        assert.deepEqual(replay.motion.value,direct.motion.value)
+        assert.deepEqual(replay.spin.value,direct.spin.value)
+      }
+    }
   }
 })
 
@@ -130,6 +156,23 @@ test('the gust velocity matches the integrated displacement used by the flakes',
     const derivative=offset.value.clone().sub(before).divideScalar(2*dt)
     assert.ok(derivative.distanceTo(flow)<1e-6)
   }
+})
+
+test('gusts travel across the slope and resume at the same phase after a seek',()=>{
+  const wind={},upstream={},downstream={}
+  let delayed=0,simultaneous=0
+  for(const s of [0,732,2180,2880])for(let j=0;j<240;j++){
+    const t=14+j/10
+    mountainWind(t,2,-8,s,upstream)
+    mountainWind(t,2,8,s,downstream)
+    mountainWind(t+1,2,8,s,wind)
+    assert.ok(wind.x>0&&wind.power>=0&&wind.power<=1)
+    simultaneous+=Math.hypot(upstream.x-downstream.x,upstream.z-downstream.z)
+    delayed+=Math.hypot(upstream.x-wind.x,upstream.z-wind.z)
+    mountainWind(t-6,3,-8,s,wind)
+    assert.deepEqual(mountainWind(t,2,-8,s,wind),upstream)
+  }
+  assert.ok(delayed<simultaneous*.25)
 })
 
 test('turn and downhill blur are frame-rate independent and reset after camera cuts',()=>{

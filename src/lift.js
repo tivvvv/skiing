@@ -448,7 +448,7 @@ function cable(kit,stations,line){
 }
 
 export function createLift(scene,world){
-  const stations=world.index===2?[-45,23,99,175]:[-45,23,99,171,240]
+  const stations=world.index===1?[-45,23,99,175]:[-45,23,99,171,240]
   const line=profile(world,stations),frame=kit()
   const {period,sample}=cable(frame,stations,line)
   const focus={value:new T.Vector3()},material=paint(scene,focus)
@@ -464,7 +464,7 @@ export function createLift(scene,world){
       if(terminal)pool(axis+side*3.4,s-sign*1.5,9.5,12,.235)
       else pool(axis+side*2.15,s-1.7,8,9,.094)
     }
-    return {x:axis,s,r:1}
+    return {x:axis,s,r:1,kind:'lift'}
   })
   const infrastructure=new T.Mesh(frame.merge(),material)
   const count=Math.round(period/10.8)
