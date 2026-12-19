@@ -417,11 +417,12 @@ function footprint(p,side){
   const bite=abs(turn)*(1-skid)*(1-.57*powder)
   const width=board ? .135+.61*skid-.059*bite : .061+.182*skid+.124*p.brake-.019*bite
   const hard=1-smooth((p.snowDepth-.025)/.16)
-  const depth=.022+.016*pressure+.011*skid+.067*powder+.43*p.sink
+  const sheet=p.ice||0
+  const depth=(.022+.016*pressure+.011*skid+.067*powder+.43*p.sink)*(1-.73*sheet)
   return {
     x:(p.x+sz*stance-sx*back)*ppm, y:(p.s-sx*stance-sz*back)*ppm,
-    half:(width+.041*powder)*ppm,
-    bank:(.097+.143*powder+.066*skid)*ppm,
+    half:(width+.041*powder)*ppm*(1-.48*sheet),
+    bank:(.097+.143*powder+.066*skid)*ppm*(1-.8*sheet),
     cut:min(127,depth*(385+290*pressure)),
     // Signed half-spacing projected across travel. A board has no neighbour.
     lane:(stance*cos(p.slip)+stagger*slip)*ppm,
@@ -618,7 +619,7 @@ export function tracks(scene,rival=false){
     if(!p.board&&p.poleContacts){
       poles=p.poleContacts
       for(const tip of poles){
-        if(tip.hit)plant(field,tip,clamp(p.snowDepth/.65))
+        if(tip.hit&&!(p.ice>.5))plant(field,tip,clamp(p.snowDepth/.65))
         else if(previous)for(const a of previous)if(a.side===tip.side)scratch(field,a,tip)
       }
     }

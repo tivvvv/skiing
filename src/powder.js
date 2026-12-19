@@ -478,7 +478,7 @@ export function spray(group,world,rival=false,emitter={value:1}) {
       births+=n
       const phase=rand()*6.28
       for(let i=0;i<n;i++){
-        const puff=i===0&&n>2,grit=i===1&&n>3
+        const puff=i===0&&n>2&&!(p.ice>.5),grit=i===1&&n>3&&!(p.ice>.5)
         const angle=phase+i*2.4
         const speed=(.24+.83*force)*(.42+.68*rand())
         const across=tip.side*speed*(.25+cos(angle))
@@ -580,7 +580,10 @@ export function spray(group,world,rival=false,emitter={value:1}) {
     const rebound=clamp((abs(p.carve)-abs(last.carve))*.19/Math.max(.006,dt))
     const crumble=clamp((13-p.speed)/8)*clamp(p.speed*.4)*depth
     // Keep emissions equally spaced in the snow even on slow frames.
-    const rate=(compact ? .72 : 1)*(14+27*power)*(.38+.62*load)
+    // A shallow cut on the lake sheds bright chips along the edge.
+    // Keep the cloudy powder and the long mist trail for loose snow.
+    const sheet=p.ice||0
+    const rate=(compact ? .72 : 1)*(14+27*power)*(.38+.62*load)*(1-.62*sheet)
     if(moving)fraction+=rate*p.speed*dt
     const wake=Math.floor(fraction)
     if(moving)fraction+=impact*129
@@ -605,10 +608,10 @@ export function spray(group,world,rival=false,emitter={value:1}) {
       const sx=sin(yaw),sz=cos(yaw),ax=sin(angle),az=cos(angle)
       // params.w packs class and tile. Negative values are ice shards,
       // then sets of four tiles for core, bow, mist, grains and edge.
-      const type=rand(),ice=type<.452
+      const type=rand(),ice=type<.452+.548*sheet
       // Accumulate a fraction per chip to avoid intermittent clumps.
       // Replacing one consumes the same random draws and one instance.
-      if(ice)edgeFraction+=brushed
+      if(ice)edgeFraction+=brushed*(1-sheet)
       const lip=edgeFraction>=1
       if(lip)edgeFraction--
       const grit=!ice&&type<.5,mist=type>=.5&&type<.676
@@ -665,6 +668,12 @@ export function spray(group,world,rival=false,emitter={value:1}) {
         // Encode the curl strength below the tile index. The replay
         // buffer then carries it without another particle attribute.
         tile=ice ? -1 : (grit ? 12 : mist ? 8 : 0)+Math.floor(rand()*4)+(fast?0:.8*crest)
+      }
+      if(sheet){
+        lift*=1-.55*sheet
+        lateral*=1-.45*sheet
+        duration*=1-.28*sheet
+        size*=1+(ice?.16:-.62)*sheet
       }
       const normal=yaw+(angle-yaw)*.48
       const vx=sx*forward+cos(normal)*lateral,vs=sz*forward-sin(normal)*lateral

@@ -502,7 +502,7 @@ export function forestLayout(world) {
   const random=rng(1736012 ^ world.seed)
   const field=groveField(random)
   const trees=[], obstacles=[]
-  const sites=lodgeSites(world)
+  const sites=world.explore?[]:lodgeSites(world)
   const icefall=world.index===1
   const bed=world.pisteBed??world.height
   const surface={}
@@ -518,7 +518,8 @@ export function forestLayout(world) {
     // Sample the original bed for shelter, then reject cliffs *after* the
     // final random draw. A new ridge must not reshuffle trees on the run.
     let y=ground
-    const margin=Math.abs(x-world.center(s))-world.width(s)
+    if(world.explore&&world.clearing(x,s))return
+    const margin=world.explore?Math.abs(world.trail(x,s))-13:Math.abs(x-world.center(s))-world.width(s)
     if(world.index===0 && bed!==world.height && margin>23) {
       // Leave the view over the exposed side of the saddle open. Probe
       // below the crest so this follows either side as the ridge winds.
@@ -536,7 +537,7 @@ export function forestLayout(world) {
     // Shorter lateral growth on the very edge keeps the longest sprays
     // clear of skiers on the inside of a bend. Keep the collision radius.
     let spread=width
-    if(margin<7) {
+    if(margin<7&&!world.explore) {
       const side=Math.sign(x-world.center(s))
       const edge=d=>world.center(s+d)+side*world.width(s+d)
       const normal=Math.hypot(1,(edge(4)-edge(-4))/8)
@@ -550,8 +551,9 @@ export function forestLayout(world) {
     const change=lodStart+lodScale*scale
     // Bake in the nearest view from the normal downhill approach. Changing
     // this angle per frame would flip the crown while the skier turns.
-    const ahead=5+Math.sqrt(Math.max(0,(change+lodSpan*.5)**2-(x-world.center(s))**2))
-    const bearing=Math.atan2(world.center(s-ahead)-x,ahead)
+    const lateral=world.explore?world.trail(x,s):x-world.center(s)
+    const ahead=5+Math.sqrt(Math.max(0,(change+lodSpan*.5)**2-lateral**2))
+    const bearing=Math.atan2(world.explore?-lateral:world.center(s-ahead)-x,ahead)
     const azimuth=(4+Math.round(2*(angle-bearing)/Math.PI))%4
     trees.push({x,s,matrix,variant,tint,azimuth,near:(change+lodSpan+5)**2,far:(change-5)**2})
     obstacles.push({x,s,r:.15*width+.08,y,height:size,crown:width*species[variant].radius})
@@ -561,6 +563,31 @@ export function forestLayout(world) {
     for(const [s,side,gap,size,variant] of [
       [27,-1,2.6,10,0],[33,-1,3,4,2],[45,1,3,7,3],[49,1,5,4.5,2]
     ])plant(world.center(s)+side*(world.width(s)+gap),s,size,variant)
+  }
+  if(world.explore){
+    // Keep open glades between stands. Vegetation follows altitude and
+    // exposure instead of an artificial strip along each groomed path.
+    const grid=7.4,sites=[...world.places,...world.stops]
+    for(let row=-160;row<world.length+285;row+=grid){
+      const nearby=sites.filter(o=>Math.abs(o.s-row)<74)
+      for(let col=-815;col<815;col+=grid){
+        const x=col+grid*random(),s=row+grid*random()
+        if(s>world.length+7&&s<world.length+165&&Math.abs(x)<308)continue
+        if(Math.abs(world.trail(x,s))<18||world.lakeRadius(x,s)<1.65)continue
+        if(nearby.some(o=>Math.abs(x-o.x)<(o.kind==='viaduct'?178:o.kind?62:80)&&
+          Math.abs(s-o.s)<(o.kind==='viaduct'?12:o.kind?62:38)))continue
+        const grove=.65*field(x/65,s/95)+.35*field(x/21,s/32)
+        const cover=smooth((grove-.32)*2.7)
+        const zone=.21+.79*smooth((s+310*(grove-.5)-70)/1800)
+        if(random()>zone*(.033+.6*cover))continue
+        const y=bed(x,s)
+        if(y-world.base(s)>23&&s<world.length+165)continue
+        const size=(3+12*random()**.82)*(.55+.45*zone)*(.8+.2*cover)
+        plant(x,s,size,size<4.5?2:Math.floor(random()*species.length),y)
+      }
+    }
+    trees.sort((a,b)=>a.s-b.s)
+    return {trees,obstacles}
   }
   const grid=5.1
   for(let s0=-75;s0<world.length+245;s0+=grid) {

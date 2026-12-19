@@ -61,7 +61,8 @@ export function createEffects(scene,world,forest,audio=skiSound()) {
       const impact=clamp(p.impact||0)
       const hit=Math.max(0,impact-lastImpact)
       lastImpact=impact
-      lines.stamp(p,t)
+      // The moving panorama must not evict the last run's track history.
+      if(!world.explore||!p.done)lines.stamp(p,t)
       // During snowfall the airborne plume, surface sheets and wind
       // audio follow the same gusts as the flakes crossing the camera.
       let gust=1+.22*Math.sin(t*.71)+.11*Math.sin(t*1.17)
@@ -75,7 +76,7 @@ export function createEffects(scene,world,forest,audio=skiSound()) {
       dust(p,t,flow)
       wind(p,flow)
       audio.update(p,hit,gust,opponent,wash)
-      audio.crowd(p,opponent,world)
+      if(!world.explore)audio.crowd(p,opponent,world)
     }
   }
 }

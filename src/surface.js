@@ -3,10 +3,17 @@
 export const snowShadows=`
   float snowShadow(){
     #if defined(USE_SHADOWMAP) && NUM_DIR_LIGHT_SHADOWS > 0
-      if(weather==0.)return getShadowMask();
+      #ifndef EXPLORE
+        if(weather==0.)return getShadowMask();
+      #endif
       vec3 s=vDirectionalShadowCoord[0].xyz/vDirectionalShadowCoord[0].w;
       float rim=max(abs(s.x-.5),abs(s.y-.5));
       if(rim>=.5||s.z>1.||!receiveShadow)return 1.;
+      #ifdef EXPLORE
+        // Soften the moving shadow boundary across broad viaduct arches
+        // and chalet roofs, especially when seen from the lifts.
+        if(weather==0.)return mix(getShadowMask(),1.,smoothstep(.34,.5,rim));
+      #endif
       DirectionalLightShadow settings=directionalLightShadows[0];
       s.z+=settings.shadowBias;
       vec2 texel=1./settings.shadowMapSize;
@@ -45,6 +52,16 @@ export const snowShadows=`
   }
 `
 
+// A fine white fissure seen through clear ice casts a second, refracted
+// outline below it. Fade each hairline by its projected area before it
+// becomes smaller than a pixel.
+export const frozenLake=`
+  uniform vec4 glacialLake;
+  uniform sampler2D lakeSky,lakeFrost;
+  uniform mat4 lakeView;
+  uniform float lakeLight;
+`
+
 // Ground shading in linear colour. The basis is fixed in world coordinates;
 // the snow ripples and tiny ice facets must stay put when the view changes.
 export const snowFragment=`
@@ -56,8 +73,17 @@ export const snowFragment=`
   vec4 flake=grit(q*1.41);
   vec4 rind=grit(q*vec2(7.,2.5)+flake.rg*.8);
   vec4 tiny=grit(q*vec2(52.,33.));
-  float rough=smoothstep(.71,1.04,abs(trail.x)/trail.y+dune.z*.14+flake.w*.018);
-  float farShade=1.-smoothstep(22.,65.,dist);
+  #ifdef EXPLORE
+    vec2 lakePos=(vec2(q.x,-q.y)-glacialLake.xy)/glacialLake.zw;
+    float shore=dot(lakePos,lakePos);
+    float lake=1.-smoothstep(.855,1.024,shore+.085*dune.x);
+    float margin=trail.y-13.+dune.z*.84+flake.w*.31;
+    float rough=max(lake,smoothstep(-1.08,1.46,margin));
+    float farShade=1.-smoothstep(21.,51.,dist);
+  #else
+    float rough=smoothstep(.71,1.04,abs(trail.x)/trail.y+dune.z*.14+flake.w*.018);
+    float farShade=1.-smoothstep(22.,65.,dist);
+  #endif
 
   // Groomer comb teeth and a broader, shallow seam between adjacent passes.
   // Filter the seam as well as the fine grooves at grazing view angles.
@@ -92,6 +118,17 @@ export const snowFragment=`
   vec2 rip=(.074+.089*rough)*dune.xy+(.061+.048*rough)*flake.xy+.084*rind.xy+.095*tiny.xy;
   rip+=((bank.rg*.84+lip.rg*.38)*windFrame)*(.13+rough*(.51+.47*pack));
   rip.x+=(1.-rough)*(.055*hatch+.067*tracks);
+  #ifdef EXPLORE
+    // The windrows follow the blade of the groomer, even on the two
+    // outside descents. Interrupt them where the pistes meet the ice.
+    float rolled=1.-smoothstep(.14,1.1+facetWidth,abs(margin-.7));
+    rolled*=1.-smoothstep(1.8,5.4,facetWidth);
+    float windrow=rolled*sign(margin-.7)*sign(trail.x)*(1.-lake);
+    rip.x+=windrow*.19;
+    float snowPatch=smoothstep(.312,.498,bank.b*.55+.31*w.z+.37*dune.w+.16*lip.w+.195*shore);
+    float sheet=lake*(1.-snowPatch);
+    rip=mix(rip,.008*bank.rg+.012*dune.xy+.0047*flake.rg+.002*lip.rg,sheet);
+  #endif
   vec3 N=normalize(skiN+vec3(rip.x,0.,rip.y));
   // IMPRINT_NORMAL
 
@@ -104,6 +141,10 @@ export const snowFragment=`
   float vis=mix(.08+.92*cloud,.66+.34*cloud,1.-rough*.87);
   vec2 coverUV=(vec2(q.x,-q.y+96.)+vec2(.5*size.x,0.))/size;
   vec4 coverMap=texture2D(canopy,coverUV);
+  #ifdef EXPLORE
+    vec2 border=min(coverUV,1.-coverUV)*size;
+    coverMap*=smoothstep(0.,18.,min(border.x,border.y));
+  #endif
   float blocked=weather==1.?coverMap.b:weather==3.?coverMap.a:coverMap.g;
   #ifdef USE_SHADOWMAP
     blocked*=smoothstep(17.,44.,dist);
@@ -203,7 +244,67 @@ export const snowFragment=`
     result+=shade*west*vis*vec3(.235,.104,.027)*(.34+.66*spec);
   }
 
-  #ifdef ICEFALL
+  #ifdef EXPLORE
+    // On the traverse, the shelf beyond the pistes is still skiable.
+    // Save exposed rock for the high banks outside the patrol boundary.
+    float sheer=smoothstep(678.,820.,abs(q.x));
+    float curbs=rolled*(1.-lake)*(.35+.65*shade);
+    result*=1.+curbs*(.045+.065*sign(windrow));
+    float clean=(1.-rough)*(1.-smoothstep(190.,510.,dist));
+    result*=1.+vec3(.026,.043,.071)*clean;
+    if(sheet>.001){
+      vec2 pos=q-vec2(glacialLake.x,-glacialLake.y);
+      vec3 iceN=normalize(vec3(rip.x,1.,rip.y-.015));
+      vec3 refracted=refract(ray,iceN,.762);
+      vec2 under=refracted.xz/max(.36,-refracted.y);
+      vec2 depthUV=pos+.86*under;
+      vec4 deep=textureLod(grain,(depthUV*.105+93.2)/512.,0.)-.5;
+      vec4 frostBed=textureLod(reliefMap,windFrame*depthUV*.049+.027*deep.gb,
+                              max(0.,log2(max(.01,facetWidth*25.))))-.5;
+      float depth=smoothstep(-.36,.29,deep.g+.48*deep.b+.47*frostBed.b+.23*w.b);
+      float cracks=0.,below=0.,airPockets=0.;
+      if(facetWidth<1.1){
+        const float scale=1./54.;
+        vec2 p=pos+.83*w.xz+.067*dune.rg+.032*flake.rg;
+        vec2 dx=snowDx*scale,dy=snowDy*scale;
+        vec2 fissure=p*scale+vec2(.19,.74);
+        float crack=textureGrad(lakeFrost,fissure,dx,dy).r;
+        vec2 pair=textureGrad(lakeFrost,fissure+(under*(.22+.21*depth)+.053*bank.ba)*scale,dx,dy).rg;
+        vec2 fine=textureGrad(lakeFrost,1.93*fissure.yx-.1,1.93*dx.yx,1.93*dy.yx).rg;
+        float fade=(1.-smoothstep(.33,1.1,facetWidth))*(.79+.59*w.z);
+        cracks=(1.31*crack+.61*fine.r)*fade;
+        below=pair.r*fade;
+        airPockets=(.98*pair.g+.44*fine.g)*fade;
+      }
+      // Bubbles and pale deposits sit on separate planes so parallax
+      // survives a turn. Snow clings first at pressure seams and shores.
+      float bubbles=smoothstep(.22,.39,.76*frostBed.b+.41*frostBed.a+.35*deep.a);
+      float haze=smoothstep(.43,1.09,shore+.16*w.y+.13*bank.a);
+      float frostwork=smoothstep(.159,.422,.61*lip.b+.44*rind.z+.34*bank.g+.29*tiny.z+.12*dune.b);
+      vec3 water=mix(vec3(.008,.156,.257),vec3(.031,.414,.52),depth);
+      vec3 ice=result*water*(.88+.27*deep.r+.37*frostBed.a);
+      ice+=result*vec3(.31,.57,.68)*(.27*bubbles+.97*below+airPockets);
+      vec3 bounce=reflect(ray,iceN);
+      vec4 projected=lakeView*vec4(bounce,0.);
+      vec2 uv=projected.xy/max(.001,projected.w)*.5+.5;
+      float rim=max(abs(uv.x-.5),abs(uv.y-.5));
+      float mirrored=lakeLight*(1.-smoothstep(.45,.499,rim));
+      vec3 horizon=ambient*vec3(.54,.83,1.)+sun*shade*(.14+.23*cloud);
+      if(mirrored>0.){
+        float blur=.66+.97*(.5+dune.w)+.67*haze+1.14*frostwork;
+        horizon=mix(horizon,textureLod(lakeSky,uv,blur).rgb,mirrored);
+      }
+      float skim=1.-clamp(dot(-ray,iceN),0.,1.);
+      float fresnel=.072+.695*pow(skim,3.);
+      float scratch=smoothstep(.003,.078,printDepth+printRim);
+      vec3 skyTint=weather==0.?vec3(.53,.81,.84):vec3(.88,.94,.99);
+      float gloss=fresnel*(1.-.62*scratch)*(.5+.5*shade);
+      ice=mix(ice,horizon*skyTint,gloss);
+      ice+=sun*shade*vis*(.28*pow(spec,282.)+.066*pow(spec,39.));
+      float lines=clamp(cracks+.18*bubbles+.38*haze+.37*frostwork+.46*scratch,0.,1.);
+      result=mix(result,mix(ice,result*vec3(.81,.95,1.055),lines),sheet);
+    }
+  #elif defined(ICEFALL)
     float sheer=smoothstep(39.,71.,abs(trail.x));
   #else
     float sheer=smoothstep(64.,125.,abs(trail.x));

@@ -581,15 +581,16 @@ export function createSkiSound(contact){
     // deeper pulse of air at the gates and the other skier's pan alone.
     dust=speed>0?clamp(wash)*(1-.65*settle)*(1-.43*shear):0
     const rise=clamp(3*dust)
-    const edgeHz=(board?1270:1680)+1860*v+490*bite-760*depth+340*attack+410*lift
+    const sheet=p.ice||0
+    const edgeHz=(board?1270:1680)+1860*v+490*bite-760*depth+340*attack+410*lift+sheet*(970+380*skid)
     const grainHz=((board?820:1190)+745*v-619*depth)*(1-.15*scuff)
     edge(cut*(board ? .26 : .33)*chatter+.119*dust,edgeHz+940*dust,
       .023-.011*rise,.91+.105*v+.056*bite+.032*ripple)
-    crunch(drag*(board ? .37 : .40)*chatter+.203*dust,grainHz+1450*dust,
+    crunch(drag*(board ? .37 : .40)*(1-.48*sheet)*chatter+.203*dust,grainHz+1450*dust,
       .017-.006*rise,.42+.43*v+.21*skid-.13*depth+.04*ripple)
     // In flight the unloaded edge's stereo voice can carry the wind cut.
     if(fold)swish(.172*windward,525+625*sweep+177*flow,.025,.71+.21*sweep+.053*over)
-    else swish(rush*(.43+.195*depth)*(1+loose),(board?540:610)+260*v-240*depth-52*sink,
+    else swish(rush*(.43+.195*depth)*(1+loose)*(1-.65*sheet),(board?540:610)+260*v-240*depth-52*sink,
       weight ? .042 : .066,.77+.105*v-.045*depth+.03*rolling)
     // The deck bends under the boots. Move the granular resonance lower
     // through compression, then hand the load back to the running edge.
@@ -605,7 +606,7 @@ export function createSkiSound(contact){
         const force=clamp(collision.strength),approach=clamp(collision.speed/30)
         const gain=Math.sqrt(force)*(.5+.46*approach)
         const pitch=1.08-.16*force+.048*approach+.038*sin(37*collision.at)
-        strike(knocks[collision.kind],gain,pitch,.59*collision.side)
+        strike(knocks[collision.kind]??knocks.lodge,gain,pitch,.59*collision.side)
       }
     }else if(hit>0){
       const pitch=(board ? .87 : 1)-.21*depth+.035*sin(p.s)

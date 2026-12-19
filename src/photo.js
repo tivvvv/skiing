@@ -4,6 +4,9 @@ import {savePng,opaque} from './capture.js'
 import {frameWidth,frameHeight} from './display.js'
 import {icon} from './icons.js'
 import {trickHighlights} from './highlights.js'
+import {fieldView,frameWildlife} from './fieldlens.js'
+import {composition} from './composition.js'
+import {thumbnail} from './photobook.js'
 
 const $=id=>document.getElementById(id)
 const slideKeys=['ArrowLeft','ArrowRight','ArrowDown','ArrowUp','Equal','Minus','NumpadAdd','NumpadSubtract']
@@ -17,10 +20,12 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
   const preview=$('depthPreview'),tracking=$('tracking')
   const film=$('film'),scrub=$('scrub'),toggle=$('playback')
   const marks=$('trickMarks'),pick=$('trickFrame')
+  const field=$('fieldShot'),journal=field.parentElement,rating=$('shotRating')
   const angles=Array.from($('angles').children)
   let view,pose,world,renderer,timeout,settle,portrait=false
   let replay,playing=false,scale=.5,panning=false
-  let shots=[],selected=-1,shown
+  let shots=[],selected=-1,shown,encounter,clip
+  const watching=()=>view?.index===6
   const follows=()=>panning&&!tracking.hidden
   const composite=()=>portrait||follows()
   const active=()=>document.body.dataset.mode==='photo'
@@ -30,9 +35,21 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
     pause()
   }
   function presets(i){
-    view=viewpoint(i,pose,replay,world)
+    if(i===6&&!encounter)return
+    const wild=i===6
+    view=wild?{...encounter}:viewpoint(i,pose,replay,world)
+    clip=wild?encounter:replay
+    field.setAttribute('aria-pressed',wild)
+    tracking.hidden=wild||film.hidden
+    marks.hidden=wild
+    pick.hidden=wild||!shots.length
+    if(wild)skip(encounter.at)
+    else describe()
     angles.forEach((a,j)=>a.setAttribute('aria-pressed',j===i))
     update(0,0,1)
+  }
+  function wildlife(){
+    if(encounter)presets(watching()?0:6)
   }
   function update(x,y,k){
     adjustLens(view,x,y,k)
@@ -44,9 +61,11 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
     clear()
     pose=frozen;world=sceneWorld;renderer=webgl;replay=recent
     tracking.hidden=film.hidden=replay.end-replay.start<.18
+    encounter=film.hidden?null:fieldView(world,replay)
+    field.hidden=!encounter
+    rating.hidden=journal.hidden=true
     markTricks()
-    describe()
-    const label=from==='pause'?'返回暂停':from==='finish'?'返回成绩':'继续滑行'
+    const label=from==='pause'?'返回暂停':from==='finish'?'返回成绩':from==='valley'?'返回山谷':'继续滑行'
     $('leavePhoto').lastElementChild.textContent=label
     $('leavePhoto').setAttribute('aria-label',label)
     $('saved').textContent=''
@@ -57,7 +76,7 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
     clearTimeout(settle)
     preview.hidden=true
     preview.width=preview.height=1
-    view=pose=world=renderer=replay=null
+    view=pose=world=renderer=replay=encounter=clip=null
   }
   function markTricks(){
     shots=film.hidden?[]:trickHighlights(replay)
@@ -94,6 +113,7 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
   }
   function highlight(){
     if(!shots.length)return
+    if(watching())presets(0)
     // Step back through each jump, starting with the one under the
     // cursor or the last one before it. Wrap at the start of the film.
     let index=selected
@@ -106,24 +126,24 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
     selected=index
   }
   function describe(){
-    const info=world.name+' '+Math.round(pose.speed*3.6)+' km/h'
+    const info=watching()?view.site.name:world.name+' '+Math.round(pose.speed*3.6)+' km/h'
     if($('shotInfo').textContent!==info)$('shotInfo').textContent=info
     if(film.hidden)return
-    const remaining=replay.end-pose.at
+    const remaining=clip.end-pose.at
     const label=remaining<.005?'现在':'-'+remaining.toFixed(2)+' s'
     $('offset').textContent=label
-    const trick=shots.length&&showTrick()
+    const trick=!watching()&&shots.length&&showTrick()
     scrub.setAttribute('aria-valuetext',trick?label+', '+trick.name:label)
-    scrub.value=10000*(1-remaining/(replay.end-replay.start))
+    scrub.value=10000*(1-remaining/(clip.end-clip.start||1))
     scrub.style.setProperty('--played',scrub.value/100+'%')
   }
   function seek(time){
     if(film.hidden)return
     selected=-1
-    pose=replay.sample(time)
+    pose=replay.sample(Math.max(clip.start,Math.min(clip.end,time)))
     describe()
     invalidate()
-    if(pose.at>=replay.end)pause()
+    if(pose.at>=clip.end)pause()
   }
   function pause(){
     if(!playing)return
@@ -136,7 +156,7 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
   function play(){
     if(film.hidden)return
     if(playing){pause();return}
-    if(pose.at>=replay.end-.001)seek(replay.start)
+    if(pose.at>=clip.end-.001)seek(clip.start)
     playing=true
     toggle.innerHTML=icon('pause')+'暂停'
     toggle.title='暂停回看 P'
@@ -153,7 +173,7 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
   function focus(){
     portrait=!portrait
     $('aperture').setAttribute('aria-pressed',portrait)
-    status(portrait?'浅景深 对焦滑手':'全景深')
+    status(portrait?'浅景深 对焦'+(watching()?view.site.name:'滑手'):'全景深')
     invalidate()
   }
   function pan(){
@@ -163,10 +183,31 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
     status(panning?'追拍 定格后显影':'关闭追拍')
     invalidate()
   }
+  function frame(){
+    const place=watching()?frameWildlife:compose
+    return place(camera,world,pose,view,frameWidth,frameHeight)
+  }
+  function subject(){
+    if(!world.explore)return null
+    const image=composition(camera,world,pose,watching()?view.site:undefined)
+    return world.session&&image?.site.entry!=null?null:image
+  }
+  function showRating(image){
+    rating.hidden=!image
+    journal.hidden=!image&&!encounter
+    if(!image)return
+    const {site,score}=image
+    const prior=world.album[site.id]
+    const action=!prior?'拍摄收录':prior.score>score?'保留高分':'重拍更新'
+    if($('shotPlace').textContent!==site.name)$('shotPlace').textContent=site.name
+    const stars='★'.repeat(score)+'☆'.repeat(3-score)
+    if($('shotStars').textContent!==stars)$('shotStars').textContent=stars
+    if($('shotAction').textContent!==action)$('shotAction').textContent=action
+  }
   // Only accumulate after the camera comes to rest. All samples are
   // new 3D renders, including foreground occlusion and transparent snow.
   function exposure(count){
-    const distance=compose(camera,world,pose,view,frameWidth,frameHeight)
+    const distance=frame()
     if(!composite()){
       draw(camera,pose)
       opaque(renderer)
@@ -195,8 +236,9 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
   function render(){
     clearTimeout(settle)
     preview.hidden=true
-    compose(camera,world,pose,view,frameWidth,frameHeight)
+    frame()
     draw(camera,pose)
+    if(world.explore)showRating(subject())
     if(composite()&&!playing)settle=setTimeout(()=>{
       if(!active()||document.hidden)return
       exposure(16)
@@ -214,11 +256,28 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
     clearTimeout(settle)
     save.disabled=true
     const current=world
-    const result=savePng(renderer,world.slug,()=>exposure(32))
+    let note=''
+    const result=savePng(renderer,world.slug,()=>{
+      const source=exposure(32)
+      const photo=subject()
+      if(photo){
+        // Copy the exact exposure while the WebGL buffer still contains it.
+        // Album storage failure must never prevent the full PNG download.
+        try{
+          const {site,point,score}=photo
+          const outcome=world.photograph(site.id,{image:thumbnail(source),score,weather:pose.weather,
+            altitude:Math.round(world.altitude+point.y)})
+          note={added:'收录 '+site.name,replaced:'更新 '+site.name,session:'仅本次收录',
+            kept:'影集保留高分',invalid:'未能收录'}[outcome]
+          showRating(photo)
+        }catch{note='未能收录'}
+      }
+      return source
+    })
     if(composite())preview.hidden=false
     else render()
     result.then(size=>{
-      if(current===world)status('已生成照片 '+size)
+      if(current===world)status(note?note+'  /  '+size:'已生成照片 '+size)
     },()=>{
       if(current!==world)return
       status('未能生成照片')
@@ -239,9 +298,10 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
   $('farther').onclick=()=>update(0,0,1.23)
   zoom.oninput=()=>update(0,0,view.far*(view.near/view.far)**(zoom.value/100)/view.radius)
   scrub.onpointerdown=pause
-  scrub.oninput=()=>skip(replay.start+scrub.value/10000*(replay.end-replay.start))
+  scrub.oninput=()=>skip(clip.start+scrub.value/10000*(clip.end-clip.start))
   toggle.onclick=play
   pick.onclick=highlight
+  field.onclick=wildlife
   $('playRate').onclick=rate
   save.onclick=capture
   const gap=()=>{
@@ -280,7 +340,7 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
     if((e.target===zoom||e.target===scrub)&&k.startsWith('Arrow'))return
     if(['KeyJ','KeyL','Comma','Period','Home','End'].includes(k)){
       e.preventDefault()
-      if(k==='Home'||k==='End')skip(k==='Home'?replay.start:replay.end)
+      if(k==='Home'||k==='End')skip(k==='Home'?clip.start:clip.end)
       else skip(pose.at+(k==='KeyJ'?-.25:k==='KeyL'?.25:k==='Comma'?-1/60:1/60))
       return
     }
@@ -305,6 +365,7 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
     if(k==='KeyM')pan()
     if(k==='KeyP')play()
     if(k==='KeyK')highlight()
+    if(k==='Digit7')wildlife()
     if(k==='KeyT')rate()
     if(k==='Space')capture()
     if(/^Digit[1-6]$/.test(k))presets(+k.slice(-1)-1)
@@ -318,5 +379,6 @@ export function photoStudio({invalidate,exit,clean,draw,track}){
     const change=keys.has('Minus')+keys.has('NumpadSubtract')-keys.has('Equal')-keys.has('NumpadAdd')+pad.brake-pad.tuck
     if(az||rise||change)update(2.34*dt*az,1.27*dt*rise,Math.exp(change*1.28*dt))
   }
-  return {open,clear,close,render,key,capture,advance,play,rate,highlight,up:k=>keys.delete(k),cycle:()=>presets((view.index+1)%angles.length)}
+  return {open,clear,close,render,key,capture,advance,play,rate,highlight,wildlife,
+    up:k=>keys.delete(k),cycle:()=>presets((view.index+1)%(angles.length+Number(!!encounter)))}
 }

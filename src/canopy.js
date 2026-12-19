@@ -7,12 +7,16 @@ export const morning=[-78,69,-42]
 // Store ambient cover beneath the trunks in red. The remaining channels
 // carry a filtered shadow of each crown for the three light directions.
 // Near the player, detailed branch geometry takes over from this map.
+// Keep the entire roaming area in a single atlas below 4096 rows.
+export const canopyPitch=world=>world.explore?2:1
 export function canopyCover(world,trunks){
   if(!trunks.length)return {width:1,height:1,data:new Uint8Array(4)}
-  const width=512,height=world.length+384
+  const pitch=canopyPitch(world)
+  const width=world.explore?896:512,height=Math.ceil((world.length+384)/pitch)
   const data=new Uint8Array(width*height*4)
   function stamp(x,s,radius,channel,density){
-    const cx=x+width*.5-.5,cy=s+96-.5
+    const cx=x/pitch+width*.5-.5,cy=(s+96)/pitch-.5
+    radius=(radius+.24*(pitch-1))/pitch
     const x1=Math.min(width-1,Math.floor(cx+radius)),y1=Math.min(height-1,Math.floor(cy+radius))
     const x0=Math.max(0,Math.ceil(cx-radius)),inv=1/(radius*radius)
     for(let j=Math.max(0,Math.ceil(cy-radius));j<=y1;j++){

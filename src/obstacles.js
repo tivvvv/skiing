@@ -112,7 +112,7 @@ export function obstacleField(obstacles){
       const bearing=net?-net.normal:o.halfWidth?(prev<=o.s-lodgeEnd(o)?-dx:o.x-oldX)
         :(o.x-oldX)*ds-(o.s-prev)*dx
       const side=Math.sign(bearing)||-Math.sign(p.yaw)
-      const kind=o.halfWidth?'lodge':o.kind||'tree'
+      const kind=o.kind||(o.halfWidth?'lodge':'tree')
       // About 22 m/s of lost speed is a full-strength blow. Store the
       // incoming pose once. Camera, rider and audio share the same event.
       const strength=Math.min(1,p.speed*(1-keep)/22)

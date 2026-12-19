@@ -2,12 +2,16 @@ import {BACKFLIP,FRONTFLIP,LEFT_SPIN,RIGHT_SPIN,GRAB} from './stunts.js'
 
 // Bits follow the standard Gamepad button indices.
 const A=1<<0,B=1<<1,X=1<<2,Y=1<<3,LB=1<<4,RB=1<<5,LT=1<<6,RT=1<<7
-const MENU=1<<9,L3=1<<10,R3=1<<11,UP=1<<12,DOWN=1<<13,LEFT=1<<14,RIGHT=1<<15
+const VIEW=1<<8,MENU=1<<9,L3=1<<10,R3=1<<11,UP=1<<12,DOWN=1<<13,LEFT=1<<14,RIGHT=1<<15
 const actions={
-  menu:[[A,'start'],[X,'equipment']],
-  run:[[MENU,'pause'],[X,'recover'],[Y,'camera'],[B,'clean'],[RB,'photo']],
+  menu:[[A,'start'],[X,'equipment'],[Y,'explore']],
+  atlas:[[B|MENU|VIEW,'cancel'],[A,'confirm'],[UP,'prev'],[DOWN,'next'],[LEFT,'left'],[RIGHT,'right']],
+  loading:[],
+  gondola:[[A|B|VIEW|MENU,'arrive']],
+  valley:[[A,'summit'],[B,'home'],[VIEW|MENU,'atlas'],[RB,'photo']],
+  run:[[MENU,'pause'],[X,'recover'],[Y,'camera'],[B,'clean'],[RB,'photo'],[VIEW,'atlas']],
   pause:[[A|MENU,'resume'],[B,'home'],[X,'again'],[RB,'photo']],
-  photo:[[B|MENU|RB,'exitPhoto'],[Y,'angle'],[X,'clean'],[A,'capture'],[LB,'play'],[R3,'rate'],[L3,'highlight']],
+  photo:[[B|MENU|RB,'exitPhoto'],[Y,'angle'],[X,'clean'],[A,'capture'],[LB,'play'],[R3,'rate'],[L3,'highlight'],[VIEW,'wildlife']],
   settings:[[A|B|MENU,'home']],
   finish:[[A,'again'],[B,'home'],[RB,'photo'],[Y,'saveFinish']]
 }

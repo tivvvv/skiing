@@ -10,6 +10,7 @@ import {width,height,altitude,horizonMaps} from './horizon.js'
 const views=[
   [8150,2980,3250,.91],
   [5010,3730,3530,.91],
+  [5350,2640,3850,1.31],
 ]
 
 let terrain
@@ -46,7 +47,7 @@ export function massif(scene,world,weather,grain,clock){
   uniforms.valley={value:valley}
   uniforms.demGrid={value:new T.Vector4(1/(25*scale*width),-1/(25*scale*height),datum,scale)}
   const mat=new T.ShaderMaterial({side:T.BackSide,uniforms,
-    defines:ridge?{CLOUD_RIDGE:1}:{},
+    defines:ridge?{CLOUD_RIDGE:1}:world.explore?{EXPLORE:1}:{},
     vertexShader:`
       varying vec3 site;
       varying vec2 st;
@@ -264,8 +265,13 @@ export function massif(scene,world,weather,grain,clock){
         #ifdef CLOUD_RIDGE
         color=inversion(color,ray,light,d);
         #else
-        float high=stratus(ray,7040.,-82.,9.5);
-        float low=stratus(ray,4870.,-670.,6.);
+        #ifdef EXPLORE
+          float high=stratus(ray,11200.,-670.,9.5);
+          float low=stratus(ray,8950.,-1580.,6.);
+        #else
+          float high=stratus(ray,7040.,-82.,9.5);
+          float low=stratus(ray,4870.,-670.,6.);
+        #endif
         vec3 cloud=night?vec3(.091,.23,.37):amber?vec3(.972,.486,.376):vec3(.91,.98,1.04);
         color=mix(color,cloud,.49*low+.32*high);
         #endif
@@ -297,15 +303,18 @@ export function massif(scene,world,weather,grain,clock){
           const X=(i*25-east)*scale,S=(j*25-north)*scale
           let Y=(altitude(dem,j*width+i)-datum)*scale
           const d=Math.hypot(X,Math.max(0,S-world.length),Math.min(S,0))
-          const cut=T.MathUtils.smoothstep(d,640,2850)
-          Y=T.MathUtils.lerp(Math.min(-420-world.drop*.86,Y),Y,cut)
+          // Keep the underlying massif below the outer traverse and
+          // the lake basin. The folded terrain skirt meets it beyond.
+          const cut=world.explore?T.MathUtils.smoothstep(d,810,4650):T.MathUtils.smoothstep(d,640,2850)
+          const floor=world.explore?-610-world.drop:-420-world.drop*.86
+          Y=T.MathUtils.lerp(Math.min(floor,Y),Y,cut)
           position.setXYZ(k,X,Y,-S)
           uv.setXY(k++,(i+.5)/width,(j+.5)/height)
         }
       }
       const mesh=new T.Mesh(geometry,mat)
       // Let the opaque foreground reject hidden cloud samples early.
-      if(ridge)mesh.renderOrder=1
+      if(ridge||world.explore)mesh.renderOrder=1
       scene.add(mesh)
     }
   }

@@ -500,3 +500,165 @@ export function createLift(scene,world){
   update(0)
   return {update,obstacles}
 }
+
+// Cable columns keep the running rope above tree crowns. Both directions
+// share the same sag equation as the moving grip, including at a support.
+export function mountainLifts(scene,world){
+  const focus={value:new T.Vector3()},material=paint(scene,focus)
+  const pool=lamplight(scene,world,material)
+  const paths=[],obstacles=[],terminals=new Set()
+  const berth=world.berth
+  const span=(a,b,t)=>a.y+(b.y-a.y)*t-8*t*(1-t)
+  const at=(a,b,t)=>a+(b-a)*t
+  let capacity=0
+  for(const {upper,lower} of world.lifts){
+    const branch=upper.lane!==1
+    const a=upper.x+berth[upper.id],b=lower.x+(branch?(upper.lane===0?-58:71):berth[lower.id])
+    const length=lower.s-upper.s,parts=Math.ceil(length/123)
+    const yaw=Math.atan2(a-b,length)
+    const frame=kit(),{block,rod}=frame
+    const supports=[]
+    for(let i=0;i<=parts;i++){
+      const end=i===0||i===parts
+      const anchor=upper.s+length*i/parts
+      let s=anchor,x=at(a,b,i/parts)
+      if(!end){
+        // Move a column along the rope if it would obstruct a ski line.
+        let clear=false
+        for(const shift of [0,-14,14,-26,26,-39,39]){
+          const candidate=anchor+shift,u=at(a,b,(candidate-upper.s)/length)
+          if(Math.abs(world.trail(u,candidate))<16||Math.abs(2030-candidate)<18)continue
+          if(world.places.some(q=>Math.abs(q.s-candidate)<46&&Math.abs(q.x-u)<(q.kind==='arch'?84:62)))continue
+          x=u;s=candidate;clear=true;break
+        }
+        if(!clear)continue
+      }
+      const ground=world.height(x,s)
+      const clearance=upper.id==='middle'?31*smooth((142-Math.abs(s-2030))/80):0
+      const y=ground+(end?19:23)+clearance
+      supports.push({x,s,ground,y,end})
+    }
+    // Check at intervals along the span as well as at each tower. A
+    // convex shoulder between columns must still clear the cabin floor.
+    for(let i=1;i<supports.length;i++){
+      const l=supports[i-1],r=supports[i]
+      let raise=0
+      for(let j=1;j<21;j++){
+        const t=j/21,s=at(l.s,r.s,t),x=at(l.x,r.x,t)
+        const margin=Math.min(20,10+Math.min(s-upper.s,lower.s-s)*.14)
+        raise=Math.max(raise,world.height(x,s)+margin-span(l,r,t))
+      }
+      l.y+=raise;r.y+=raise
+    }
+    function column({x,s,y,end,ground}){
+      const z=-s
+      if(end&&terminals.has(x+':'+s))return
+      if(end)terminals.add(x+':'+s)
+      obstacles.push({x,s,r:end?2.7:.88,kind:'lift'})
+      rod(steel,[x,ground-2,z],[x,y,z],end?1.5:.62,10)
+      block(dark,x,ground+.3,z,end?4:1.7,3.5,end?4:1.7)
+      block(red,x,ground+1.72,z,end?4.1:1.8,.5,end?4.1:1.8)
+      block(dark,x,y-.85,z,8,.5,1.42)
+      for(const side of [-1,1]){
+        rod(steel,[x,y-4,z],[x+side*3.4,y-.86,z],.16)
+        block(steel,x+side*3,y-.36,z,.64,.38,2.95)
+        for(const k of [-1,0,1])frame.wheel(rubber,x+side*3,y-.2,z+k,.22,.35)
+      }
+      if(end){
+        block(silver,x,y+1,z,11,3.2,14)
+        block(dark,x,y+1.45,z,11.1,1.2,14.1)
+        block(red,x,y+.35,z,11.2,.69,14.2)
+        block(snow,x,y+2.7,z,11.8,.6,14.6)
+        for(const side of [-1,1]){
+          block(amber,x,y-.63,z+side*6,9,.16,.21,0,lamp)
+          for(let k=-4;k<=4;k++)block(steel,x+k*1.2,y+1.45,z+side*7.08,.15,1.4,.15)
+        }
+        pool(x,s,14,15,.26)
+      }
+    }
+    for(let i=0;i<supports.length;i++){
+      const node=supports[i],{x,s}=node,z=-s
+      column(node)
+      if(!i)continue
+      const l=supports[i-1]
+      for(const side of [-3,3]){
+        let prev=[l.x+side,l.y,-l.s]
+        for(let j=1;j<=10;j++){
+          const t=j/10,point=[at(l.x,x,t)+side,span(l,node,t),-at(l.s,s,t)]
+          rod(dark,prev,point,.055,5)
+          prev=point
+        }
+      }
+    }
+    const line=new T.Mesh(frame.merge(),material)
+    line.receiveShadow=line.castShadow=true
+    scene.add(line)
+    const count=Math.ceil(2*length/99)
+    capacity+=count
+    function point(s,side,out){
+      let k=1
+      while(k<supports.length-1&&supports[k].s<s)k++
+      const l=supports[k-1],r=supports[k],u=(s-l.s)/(r.s-l.s)
+      out.x=at(l.x,r.x,u)+side*3
+      out.y=span(l,r,u)
+      out.s=s
+      out.pitch=Math.atan2((r.y-l.y-8+16*u)*side,r.s-l.s)
+    }
+    paths.push({line,supports,upper,lower,count,length,yaw,point})
+  }
+  const cars=new T.InstancedMesh(cabin(),material,capacity)
+  const grips=new T.InstancedMesh(grip(),material,capacity)
+  for(const m of [cars,grips]){
+    m.instanceMatrix.setUsage(T.DynamicDrawUsage)
+    m.frustumCulled=false;m.castShadow=m.receiveShadow=true
+    scene.add(m)
+  }
+  const base=new T.Matrix4(),tilt=new T.Matrix4()
+  const car={}
+  function update(t,p,behind=150,eye){
+    if(eye)focus.value.copy(eye)
+    else focus.value.set(p.x,p.y+.84-(p.sink||0),-p.s)
+    let n=0
+    for(const {line,point,upper,lower,count,length,yaw} of paths){
+      line.visible=lower.s>p.s-behind&&upper.s<p.s+1800
+      if(!line.visible)continue
+      for(let i=0;i<count;i++){
+        const d=(t*6.6+11+i*length*2/count)%(length*2)
+        const side=d<length?1:-1
+        const s=upper.s+Math.min(d,length*2-d)
+        if(s<p.s-behind||s>p.s+1020)continue
+        point(s,side,car)
+        if(Math.abs(car.x-p.x)>900)continue
+        const angle=yaw+(side===1?PI:0)
+        base.makeRotationY(angle).setPosition(car.x,car.y,-s)
+        grips.setMatrixAt(n,tilt.makeRotationX(-car.pitch).premultiply(base))
+        cars.setMatrixAt(n++,base.multiply(tilt.makeRotationZ(.02*sin(t*1.32+i))))
+      }
+    }
+    cars.count=grips.count=n
+    cars.instanceMatrix.needsUpdate=grips.instanceMatrix.needsUpdate=true
+  }
+  // Follow a real cabin on its final span. The grip and tracking lens
+  // sample exactly the same cable position, even during slow frames.
+  function ride(stop){
+    const path=paths.find(route=>route.upper===stop)||paths.find(route=>route.lower===stop)
+    const uphill=path.upper===stop,side=uphill?-1:1
+    const camera=new T.PerspectiveCamera(40,16/9,.18,35000)
+    const pose={yaw:path.yaw,speed:6.6,sink:0}
+    const duration=4.2
+    function sample(age){
+      const u=age/duration
+      const remaining=69-6.6*age
+      const s=stop.s-side*remaining
+      const d=path.length*(uphill?2:1)-remaining
+      path.point(s,side,pose)
+      const offset=side*(5.6+5.2*smooth(u))
+      camera.position.set(pose.x+offset,pose.y+.3+1.4*u,-s+9.5-3.5*u)
+      camera.lookAt(pose.x-side*1.7,pose.y-3.2,-s-1.4)
+      update((d-11)/6.6,pose,140,camera.position)
+      return pose
+    }
+    return {duration,camera,sample,stop}
+  }
+  return {obstacles,update,paths,ride}
+}

@@ -18,6 +18,7 @@
     <span id="weather"></span>
     <div class="equipment"><button id="skis" aria-pressed="true">双板</button><button id="board" aria-pressed="false">单板</button></div>
   </div>
+  <button class="playing" id="atlasButton" aria-label="山域地图" title="山域地图 M"><i data-svg="route"></i>地图<kbd class="keyboard-tips">M</kbd><kbd class="pad-tips">View</kbd></button>
   <button class="circle playing" id="camera" aria-label="切换视角" title="切换视角 Z" data-svg="view"></button>
   <button class="circle playing" id="photo" aria-label="回看与拍照" title="回看与拍照 V" data-svg="camera"></button>
   <button class="circle" id="audio" aria-label="切换声音" title="声音 M" data-svg="sound"></button>
@@ -37,6 +38,13 @@
   </div>
   <div id="best"></div>
 </main>
+<button id="explore" class="only-menu" title="千岚山域 N">
+  <svg class="survey" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" aria-hidden="true">
+    <path d="M3 35 18 11l5 8 5-9 17 27H3zM14 19l5 4 4-4m-6 12 8-12 7 5 3-3"/>
+    <path d="M21 36c12-5 14-6 6-9" stroke-dasharray="2 4"/></svg>
+  <span>山域探索<small>千岚山域 / 6.3 km</small></span>
+  <kbd class="keyboard-tips">N</kbd><kbd class="pad-tips">Y</kbd><i data-svg="right"></i>
+</button>
 <div class="keys only-menu keyboard-tips">
   <span><kbd>A</kbd><kbd>D</kbd>转弯</span>
   <span><kbd>W</kbd>加速</span><span><kbd>Shift</kbd>冲刺</span><span><kbd>S</kbd>刹车</span><span><kbd>空格</kbd>跳跃</span>
@@ -46,7 +54,7 @@
 <div class="keys only-menu pad-tips">
   <span><kbd>← →</kbd>选道</span>
   <span><kbd>X</kbd>装备</span><span><kbd>A</kbd>出发</span>
-  <span><kbd>Y</kbd>切换视角</span>
+  <span><kbd>Y</kbd>山域探索</span>
 </div>
 <section class="playing" id="hud">
   <div class="toprun">
@@ -54,18 +62,25 @@
     <div class="progress"><div id="bar"></div><div id="splitMarks"></div><i id="rivalMark"></i></div>
     <div class="duel"><span id="race"></span><span id="style"></span></div>
     <div id="crossing"></div>
+    <div id="discovery" role="status"></div>
   </div>
-  <div class="clock"><span id="time">00:00.00</span><small id="toend"></small></div>
+  <div class="clock"><span id="time">00:00.00</span><small id="toend"></small><div id="ringMarks" aria-hidden="true"></div></div>
   <div class="speedo">
     <svg viewBox="0 0 192 140"><path id="rail" d="M 21,130 A 82,82 0 1 1 171,130" fill="none" stroke="#fff6" stroke-width="6"/><path d="M 21,130 A 82,82 0 1 1 171,130" fill="none" stroke="#ff5728" stroke-linecap="round" stroke-width="6" id="needle"/></svg>
     <div class="value" id="speed">0</div><b>KM/H</b><div class="snow" id="snow">压雪道</div>
   </div>
   <div id="notice"></div>
   <div id="help">
+    <span class="keyboard-tips range-tip">M 地图与挑战 | A / D 自由选路 | X 后空翻 | Z 视角 | V 回看 | R 复位</span>
+    <span class="pad-tips range-tip">View 地图与挑战 | RT 加速 | LT 刹车 | A 跳跃 | Y 视角 | RB 回看</span>
     <span class="keyboard-tips">X 后空翻 | C 前空翻 | Q / E 转体 | G 抓板 | V 回看 | R 复位 | H 净屏</span>
     <span class="pad-tips">左摇杆转向 | RT 加速 | LT 刹车 | A 跳跃 | 右摇杆特技 / 按下抓板 | RB 回看 | X 复位</span>
   </div>
   <div id="minimap"><canvas width="320" height="500" id="map"></canvas><div><i data-svg="peak"></i><span id="alt"></span></div></div>
+</section>
+<section id="gondola" aria-label="缆车">
+  <div><small>缆车 / 前往</small><b id="destination"></b></div>
+  <button id="arrive">直接到站 <i data-svg="fast"></i></button>
 </section>
 <section id="studio" aria-label="回看与拍照">
   <div id="grid"></div>
@@ -93,6 +108,12 @@
     </div>
   </div>
   <div class="photo-dock">
+    <div class="photo-journal" hidden>
+      <button id="fieldShot" title="寻踪镜头 7" aria-keyshortcuts="7" aria-pressed="false" hidden>
+        <i data-svg="paw"></i>寻踪镜头<kbd class="keyboard-tips">7</kbd><kbd class="pad-tips">View</kbd>
+      </button>
+      <div id="shotRating" hidden><span id="shotPlace"></span><b id="shotStars"></b><small id="shotAction"></small></div>
+    </div>
     <div class="photo-tools">
       <div id="angles" role="group" aria-label="拍摄角度">
         <button title="侧拍 1">侧拍</button><button title="迎面 2">迎面</button>

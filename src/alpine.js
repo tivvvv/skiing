@@ -6,24 +6,27 @@ import sunset from '../assets/dusk.png'
 import {courseDye} from './coursedye.js'
 import {bindImprint} from './snowprint.js'
 import {massif} from './massif.js'
+import {lakeMirror} from './lakemirror.js'
+import {lakeFrost} from './lakefrost.js'
 import {skyFragment} from './sky.js'
 import {flakes} from './weather.js'
 import {snowRelief,iceGrains} from './snowrelief.js'
 import {glacierRelief} from './glacier.js'
 import {ahead,behind,restoreStrip} from './opening.js'
 import {slopeGeometry,span,firstStrip,snowHeight} from './slopegeometry.js'
-import {canopyCover,morning,evening,moon} from './canopy.js'
-import {snowFragment,snowShadows} from './surface.js'
+import {mountainTerrain} from './mountainmesh.js'
+import {canopyCover,canopyPitch,morning,evening,moon} from './canopy.js'
+import {snowFragment,snowShadows,frozenLake} from './surface.js'
 import {snowfallFog} from './mist.js'
 import {valleyCover} from './valleyshade.js'
 import {beamGLSL,createBeam} from './headlamp.js'
 
 const weather={value:0},clock={value:0},lightDir={value:new T.Vector3()}
 const grainTravel={value:new T.Vector4(0,-1,0,0)}
-let frost,crystals,crevasses,noiseMap,panorama,twilight
+let frost,crystals,crevasses,noiseMap,panorama,twilight,lakeIce
 
-function repeatingMap(data,size){
-  const map=new T.DataTexture(data,size,size)
+function repeatingMap(data,size,format){
+  const map=new T.DataTexture(data,size,size,format)
   map.wrapS=map.wrapT=T.RepeatWrapping;map.magFilter=T.LinearFilter
   map.anisotropy=4
   map.minFilter=T.LinearMipmapLinearFilter;map.generateMipmaps=true;map.needsUpdate=true
@@ -64,6 +67,7 @@ export function atmosphere(scene,world){
   scene.userData.beam=createBeam()
   const bloom=glare(scene)
   const snow=flakes(scene,lightDir)
+  const firstRidge=scene.children.length
   massif(scene,world,weather,noise(),clock)
   const sky=new T.Mesh(new T.SphereGeometry(30000,64,40),new T.ShaderMaterial({
     side:T.BackSide, depthWrite:false,fog:false,
@@ -77,6 +81,7 @@ export function atmosphere(scene,world){
     fragmentShader:skyFragment
   }))
   sky.renderOrder=-30
+  if(world.explore&&world.lake)scene.userData.lakeMirror=lakeMirror(scene,world.lake,sky,scene.children.slice(firstRidge))
   const sun=new T.DirectionalLight(0xfff0d6,2.3)
   const hemi=new T.HemisphereLight(0xe3eeff,0x91a4cb,1.8)
   sun.castShadow=true
@@ -136,7 +141,7 @@ function shadeMap({data,width,height}){
 // A course always generates the same trees. Cache only the CPU field as
 // the player cycles through routes. The scene still owns its GPU texture.
 const treeShadows=new WeakMap()
-function snowMaterial(scene,world,trees){
+function snowMaterial(scene,world,trees,focus){
   if(!crystals){
     const {data,size}=iceGrains()
     crystals=repeatingMap(data,size)
@@ -148,6 +153,7 @@ function snowMaterial(scene,world,trees){
   const lamps=scene.userData.lamplight
   if(lamps)mat.defines={...mat.defines,LAMPLIGHT:1}
   if(cliff)mat.defines={...mat.defines,ICEFALL:1}
+  if(world.explore)mat.defines={...mat.defines,EXPLORE:1}
   const dye=courseDye(mat,world)
   mat.addEventListener('dispose',()=>{cover.dispose();cliff?.dispose()})
   mat.onBeforeCompile=shader=>{
@@ -157,7 +163,18 @@ function snowMaterial(scene,world,trees){
     shader.uniforms.grainTravel=grainTravel
     Object.assign(shader.uniforms,scene.userData.beam)
     shader.uniforms.canopy={value:cover}
-    shader.uniforms.size={value:new T.Vector2(cover.image.width,cover.image.height)}
+    shader.uniforms.size={value:new T.Vector2(cover.image.width,cover.image.height).multiplyScalar(canopyPitch(world))}
+    if(world.explore){
+      const lake=world.lake
+      if(!lakeIce){
+        const {data,size}=lakeFrost()
+        lakeIce=repeatingMap(data,size,T.RGFormat)
+      }
+      shader.uniforms.lakeFrost={value:lakeIce}
+      Object.assign(shader.uniforms,scene.userData.lakeMirror)
+      shader.uniforms.snowFocus={value:focus}
+      shader.uniforms.glacialLake={value:lake?new T.Vector4(lake.x,lake.s,lake.rx,lake.rs):new T.Vector4(0,-10000,1,1)}
+    }
     shader.uniforms.grain={value:noise()};shader.uniforms.weather=weather
     if(lamps)shader.uniforms.lamplight={value:lamps}
     if(cliff){
@@ -175,12 +192,33 @@ function snowMaterial(scene,world,trees){
         attribute vec2 glacier;
         varying float iceDepth;
       #endif
-      #ifdef NEAR_SLOPE
+      #if defined(NEAR_SLOPE) || defined(RANGE_BELT)
         attribute vec4 distant;
+      #endif
+      #ifdef EXPLORE
+        uniform vec2 snowFocus;
       #endif
     `+shader.vertexShader.replace(
       '#include <begin_vertex>',`#include <begin_vertex>
         skiN=normal;trail=uv;
+        #ifdef EXPLORE
+          #if defined(NEAR_SLOPE) || defined(RANGE_BELT)
+            // Fade to the parent triangle before the rim changes.
+            // Follow the rider even while a photo lens orbits above.
+            vec2 offset=abs(position.xz-snowFocus);
+            float radius=max(offset.x,offset.y);
+            #ifdef NEAR_SLOPE
+              float blend=smoothstep(22.,55.,radius);
+            #else
+              float blend=smoothstep(172.,340.,radius);
+            #endif
+            transformed.y=mix(position.y,distant.x,blend);
+            vec2 broad=distant.yz;
+            float ny=sqrt(max(0.,1.-dot(broad,broad)));
+            skiN=normalize(mix(normal,vec3(broad.x,ny,broad.y),blend));
+            trail.y=mix(trail.y,distant.w,blend);
+          #endif
+        #else
         #ifdef NEAR_SLOPE
           // A remote lens can be two strips from the skier. Keep the
           // dense surface under the skis and taper before any LOD swap.
@@ -193,6 +231,7 @@ function snowMaterial(scene,world,trees){
         // Fold the skirt into the deep valley behind the last visible
         // shoulder. A new strip starts entirely below the skyline.
         transformed.y-=smoothstep(595.,839.,abs(cameraPosition.z-position.z))*287.;
+        #endif
         #ifdef ICEFALL
           iceDepth=glacier.x;
           #ifdef NEAR_SLOPE
@@ -208,6 +247,7 @@ function snowMaterial(scene,world,trees){
         uniform vec4 grainTravel;
         ${snowShadows}
         ${beamGLSL}
+        ${world.explore?frozenLake:''}
         ${snowfallFog}
         #ifdef LAMPLIGHT
           uniform sampler2D lamplight;
@@ -227,10 +267,17 @@ function snowMaterial(scene,world,trees){
           // Keep a little relief on the high shoulders above the deck of
           // cloud. At full fog density they become flat, solid silhouettes.
           float depth=fogDensity*vFogDepth;
+          #ifdef EXPLORE
+            depth*=mix(1.,.46,smoothstep(100.,850.,dist));
+          #endif
           float air=1.-exp(-depth*depth);
           float haze=smoothstep(125.,465.,dist);
           float variation=high.g*.19+low.a*.18+w.r*.09;
-          float thin=.71+variation;
+          #ifdef EXPLORE
+            float thin=.59+variation;
+          #else
+            float thin=.71+variation;
+          #endif
           gl_FragColor.rgb=mix(gl_FragColor.rgb,fogColor,air*mix(1.,thin,haze));
         }`)
     dye?.(shader)
@@ -242,10 +289,21 @@ function snowMaterial(scene,world,trees){
 // have a lower longitudinal resolution without introducing T-junctions.
 export function terrain(scene,world,trees,opening){
   if(opening?.cover)treeShadows.set(world,opening.cover)
-  const mat=snowMaterial(scene,world,trees),geometry=slopeGeometry(world)
+  const focus=world.explore?new T.Vector2():null
+  const mat=snowMaterial(scene,world,trees,focus)
   const close=mat.clone()
   close.defines={...mat.defines,NEAR_SLOPE:1}
   close.onBeforeCompile=mat.onBeforeCompile
+  if(world.explore){
+    const mid=mat.clone()
+    mid.defines={...mat.defines,RANGE_BELT:1}
+    mid.onBeforeCompile=mat.onBeforeCompile
+    bindImprint(close,scene)
+    bindImprint(mid,scene,false)
+    bindImprint(mat,scene,false)
+    return mountainTerrain(scene,world,mat,mid,close,focus)
+  }
+  const geometry=slopeGeometry(world)
   bindImprint(close,scene)
   bindImprint(mat,scene,false)
   const far=new Map(),near=new Map(),queue=[]

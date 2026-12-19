@@ -14,7 +14,7 @@ export function random(seed){
   return ()=>{seed=(1664525*seed+1013904223)>>>0;return seed/4294967296}
 }
 const {sin,cos,abs}=Math
-const objectNames={lift:'缆车立柱',lodge:'木屋',net:'防护网',tree:'树干'}
+const objectNames={lift:'缆车立柱',lodge:'木屋',net:'防护网',tree:'树干',rock:'岩壁',bridge:'桥墩',ice:'冰壁',tower:'塔柱',sign:'指路牌'}
 export const gateHeight=2.74
 export const takeoff={first:175,spacing:270,lead:7.64,post:4.2,offset:k=>sin(k*7.53)*7}
 // Earlier launch marks leave more time to turn on the runout of
@@ -92,7 +92,7 @@ function restartHeading(height,x,s,heading){
 }
 
 export function createRun(world,obstacles=[]){
-  const {center,height,width,length,gates}=world
+  const {center,height,width,length,gates,explore}=world
   const p={}
   const jumpImpulse=4.7,minJumpSpeed=1.8
   let safe=0
@@ -101,6 +101,7 @@ export function createRun(world,obstacles=[]){
   const tricks=stunts(p,world)
   function clearJumpBuffer(){jumpUntil=0;tricks.clearPrep()}
   function approachingLip(u){
+    if(explore)return world.jumps.some(lip=>lip.s-p.s>9&&lip.s-p.s<27&&abs(p.x-lip.x)<15)
     if(!world.takeoff)return false
     const k=Math.round((p.s-takeoff.first)/takeoff.spacing)
     const crest=takeoff.first+k*takeoff.spacing
@@ -113,7 +114,8 @@ export function createRun(world,obstacles=[]){
     tricks.reset()
     Object.assign(p,{x:0,s:0,y:height(0,0),yaw:0,speed:0,jump:0,air:0,steer:0,tuck:0,sprint:0,back:0,brake:0,pole:0,
       edge:1,turn:0,carve:0,slip:0,boardYaw:0,glance:0,shoulderCheck:0,passGuard:0,
-      load:1,powder:0,snowDepth:0,sink:0,
+      load:1,powder:0,snowDepth:0,sink:0,ice:0,runout:0,
+      tracking:null,joined:0,encounter:null,
       idle:true,time:0,impact:0,hit:0,collision:null,stalled:0,passed:0,hits:0,bestSpeed:0,flight:0,maxAir:0,
       streak:0,bestStreak:0,gateAt:-2,miss:0,splits:[],netTouch:null,
       carveMetres:0,carving:0,arcMetres:0,lastArc:0,longestArc:0,recoveries:0,done:false,notice:'',noticeT:0})
@@ -127,14 +129,21 @@ export function createRun(world,obstacles=[]){
     p.recoveries++
     p.gateAt=-2
     p.collision=p.netTouch=null
-    p.hit=p.impact=p.passGuard=p.sprint=0
-    p.x=center(p.s);p.y=height(p.x,p.s)
-    p.yaw=Math.atan((center(p.s+4)-p.x)/4)
+    p.hit=p.impact=p.passGuard=p.sprint=p.runout=0
+    const lane=explore?world.lane(p.x,p.s):1
+    const path=explore?s=>world.trails(s)[lane]:center
+    p.x=path(p.s);p.y=height(p.x,p.s)
+    p.ice=iceCover()
+    p.tracking=null
+    p.yaw=Math.atan((path(p.s+4)-p.x)/4)
     p.boardYaw=p.yaw;p.speed=4;p.load=1;p.edge=1
     p.powder=p.snowDepth=p.sink=p.slip=p.carve=p.pole=p.stalled=0
     p.carving=p.arcMetres=p.lastArc=0
     p.air=p.jump=p.steer=p.turn=p.vy=p.airSpeed=p.flight=0;p.naturalFlight=false
     solids.reset();clearJumpBuffer();safe=1;notice(msg)
+  }
+  function iceCover(){
+    return explore?smooth((1.06-world.lakeRadius(p.x,p.s))/.2):0
   }
   function step(dt,input){
     if(p.done||p.idle||dt<=0)return
@@ -146,14 +155,21 @@ export function createRun(world,obstacles=[]){
     if(!p.hit)p.collision=null
     if(p.netTouch&&p.time-p.netTouch.at>2)p.netTouch=null
     const u=p.x-center(p.s),w=width(p.s)
-    const snow=smooth((abs(u)-w*.76)/(w*.38))
+    const offset=explore?world.trail(p.x,p.s):u
+    const ice=p.ice=iceCover()
+    const snow=explore?((1-ice)*.72*smooth((abs(offset)-10)/15)):smooth((abs(u)-w*.76)/(w*.38))
     p.powder=ease(p.powder,snow,9,dt)
+    // Use the remaining stopping distance, not a fixed braking line.
+    // Slow arrivals stay in control while a sprint needs a longer runout.
+    const remaining=length-p.s
+    const demandStop=explore?(p.speed*p.speed-1)/(2*Math.max(.05,remaining)):0
+    const runout=p.runout=smooth((demandStop-3.1)/2.6)
     // Sprint holds a tuck, including across a crest. Leave the actual W button
     // independent so landing preparation still needs a fresh press.
-    const forward=(input.tuck||input.sprint)&&!input.brake&&!input.back
+    const forward=(input.tuck||input.sprint)&&!input.brake&&!input.back&&runout<.18
     const sprint=forward&&input.sprint&&ground&&!p.hit&&!p.stumble
     p.sprint=ease(p.sprint,sprint?1:0,8,dt)
-    p.brake=ease(p.brake,input.brake?1:0,8,dt)
+    p.brake=ease(p.brake,input.brake?1:runout,8,dt)
     p.tuck=ease(p.tuck,forward?1:0,6,dt)
     p.back=ease(p.back,input.back?1:0,6,dt)
     // Finish each pole stroke as the skis accelerate out of push-off speed.
@@ -162,7 +178,7 @@ export function createRun(world,obstacles=[]){
       if(p.pole>=1)p.pole=0
     }else p.pole=0
     // Rearward pressure and a wider board keep the nose up in soft snow.
-    p.snowDepth=loose(p.x,p.s,p.powder)
+    p.snowDepth=(1-ice)*loose(p.x,p.s,p.powder)
     const planing=1/(1+.045*p.speed+.0041*p.speed*p.speed)
     const support=p.board?.32+.18/(1+.006*p.speed*p.speed):.85
     const pressure=clamp(1+.13*(p.load-1)+.12*p.tuck-.32*p.back,.58,1.27)
@@ -180,26 +196,33 @@ export function createRun(world,obstacles=[]){
     const assist=clamp((abs(u)/w-.35)*.9)*.56*(input.assist?1:0)
     const follow=input.assist ? line*.94-clamp(u/look,-.8,.8)*.62:0
     let desired=clamp(follow*(1-.7*abs(p.steer))+p.steer*1.17-assist*Math.sign(u),-1.31,1.31)
+    if(explore){
+      const guide=input.assist?world.guide(p.x,p.s,look,input.pin):0
+      const edge=smooth((abs(u)-w+72)/60)
+      const path=world.followTracks(p,input,offset,look)
+      desired=(path??(guide*(1-abs(p.steer))+p.steer*1.47))*(1-edge)-Math.sign(u)*edge
+    }
     const restart=ground&&forward&&input.assist&&abs(u)>w&&desired*u<0&&p.speed<3.4
       ?smooth((3.4-p.speed)/2.6)*smooth(abs(u)-w)*p.tuck:0
     if(restart)desired+=(restartHeading(height,p.x,p.s,desired)-desired)*restart
     const demand=clamp((desired-p.yaw)*(p.board?2.55:2.8),-1.9,1.9)
-    const grip=(1-.23*p.powder-.21*p.brake+.08*p.tuck-.17*p.back)*(.72+.28*p.load)
+    const grip=(1-.23*p.powder-.21*p.brake+.08*p.tuck-.17*p.back)*(.72+.28*p.load)*(1-.41*ice)
     const limit=Math.min(p.board?1.89:1.62,(p.board?17:19)*grip/Math.max(1,p.speed))
     const rate=clamp(demand,-limit,limit)
     // Shorten the response to deliberate steering without adding grip or
     // amplifying corrections when following the centre of the piste.
     const manual=active*smooth((abs(p.steer)+abs(turn))*3)
-    p.turn=ease(p.turn,rate,9+3*manual,dt)
+    p.turn=ease(p.turn,rate,(9+3*manual)*(1-.46*ice),dt)
     const oldYaw=p.yaw
     const pivot=input.brake?0:.33*(1-p.brake)*(forward?1:abs(turn))
-    if(ground)p.yaw=clamp(p.yaw+p.turn*dt*clamp(p.speed*.22,pivot),-1.32,1.32)
+    const yawLimit=explore?1.47:1.32
+    if(ground)p.yaw=clamp(p.yaw+p.turn*dt*clamp(p.speed*.22,pivot),-yawLimit,yawLimit)
     // Lean into realised lateral acceleration. Excess turn demand washes the tail out.
     const lateral=p.speed*(p.yaw-oldYaw)/dt
     p.carve=ease(p.carve,clamp(Math.atan(lateral/9.81),-1,1),10,dt)
     if(abs(p.steer)>.14)p.edge=Math.sign(p.steer)
     const brakeAngle=p.brake*(p.board?p.edge*1.08:p.steer*.34)
-    const drift=(rate*(p.board?.095:.055)+(demand-rate)*.29)*clamp(p.speed/7)
+    const drift=(rate*(p.board?.095:.055)+(demand-rate)*(.29+.17*ice))*clamp(p.speed/7)
     p.slip=ease(p.slip,ground?clamp(brakeAngle+drift,-1.25,1.25):p.steer*airSlip,9,dt)
     p.boardYaw=p.yaw+p.slip
     const dx=sin(p.yaw),ds=cos(p.yaw),g=height(p.x,p.s)
@@ -217,8 +240,8 @@ export function createRun(world,obstacles=[]){
     if(ground){
       const grav=-9.81*gradient/slope
       const skid=abs(sin(p.slip))
-      const brake=p.brake*(.84+abs(p.yaw)*.5)*(p.board?6+7*skid:10.4)
-      const resistance=.28+p.powder*(.54+p.speed*.05)*(p.board?.62:1)+.00295*p.speed*p.speed*(1-.46*p.tuck)
+      const brake=p.brake*(.84+abs(p.yaw)*.5)*(p.board?6+7*skid:10.4)*(1-.26*ice)
+      const resistance=.28-.16*ice+p.powder*(.54+p.speed*.05)*(p.board?.62:1)+.00295*p.speed*p.speed*(1-.46*p.tuck)
         +p.sink*1.4+abs(lateral)*.044+skid*p.speed*(.09+.08*p.powder)+brake
       // A short extension against the edge helps a board float out of
       // powder. On the compression half of the stroke there is no drive.
@@ -226,6 +249,8 @@ export function createRun(world,obstacles=[]){
         ?2.4*p.tuck*p.powder*boardPress(p.speed)*Math.max(0,-sin(boardPhase(p.time))):0
       const push=3.2*sin(Math.PI*p.pole)**2+tricks.pump()+press
       let acceleration=grav-resistance+push+p.tuck*(p.board?.62:.65)
+      // Short skating strides get across the frozen lake and out of hollows.
+      if(explore&&forward&&p.speed<5)acceleration=Math.max(acceleration,(5-p.speed)*.94*p.tuck)
       // Let drive fade at racing speed. Releasing the key removes
       // the force, never the momentum already carried into a turn.
       if(sprint)acceleration+=p.sprint*1.5*(1-smooth((p.speed-12)/31))
@@ -234,14 +259,17 @@ export function createRun(world,obstacles=[]){
       if(forward&&p.speed<1.2&&solids.atPorch(p)){
         acceleration+=clamp(2*(1.2-p.speed)-acceleration,0,5*p.tuck)
       }
+      // On the steep approach an edge set across the fall line may need
+      // extra grip. Never override a stronger brake requested by the rider.
+      if(runout>.96)acceleration=Math.min(acceleration,-demandStop*ds/slope)
       p.speed=clamp(p.speed+acceleration*dt,0,43)
       // The normal force falls away over convex rolls and rises in hollows.
       const curvature=(front+rear-2*g)/(span*span)
       const support=(1+curvature*(p.speed/slope)**2/9.81)/slope
       p.load=ease(p.load,clamp(support,0,2.4),13,dt)
       const manual=pressed||p.time<jumpUntil
-      const jump=(manual||action)&&p.speed>minJumpSpeed
-      if(action&&!jump)notice('先加速再起跳')
+      const jump=(manual||action)&&p.speed>minJumpSpeed&&(!explore||remaining>p.speed*1.85+5)
+      if(action&&!jump)notice(explore&&remaining<=p.speed*1.85+5?'即将到站':'先加速再起跳')
       jumpUntil=0
       // Legs absorb short ripples. Launch only after unloading over a crest.
       const crest=support<-.8&&p.load<.25&&p.speed>10&&p.time>.5&&safe<=0
@@ -271,8 +299,9 @@ export function createRun(world,obstacles=[]){
     p.x+=dx*travel
     // Landing protection and impact cooldown cannot disable solid walls.
     // Project before sampling the floor or scoring the gate at this step.
-    if(obstacles.length&&abs(u)>w){
-      const collision=solids.sweep(p,oldX,prev,-Math.sign(u),dx,ds,travel)
+    if(explore)p.x=clamp(p.x,-w,w)
+    if(obstacles.length&&(explore||abs(u)>w)){
+      const collision=solids.sweep(p,oldX,prev,-Math.sign(offset)||1,dx,ds,travel)
       if(collision){
         tricks.hit()
         clearJumpBuffer();p.naturalFlight=false
@@ -358,6 +387,7 @@ export function createRun(world,obstacles=[]){
       }else p.streak=0
     }
     p.bestSpeed=Math.max(p.bestSpeed,p.speed)
+    if(explore)world.alertHerd(p)
     if(p.s>=length)p.done=true
   }
   reset()

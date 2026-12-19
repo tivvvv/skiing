@@ -38,6 +38,9 @@ export function createReplay(){
     const u=b===a||cut?0:(t-a.at)/(b.at-a.at)
     const p={...a,at:t,riderTime:cut?a.at:t}
     if(u)for(const key of fields)p[key]=a[key]+u*(b[key]-a[key])
+    // Keep the discrete race clock intact. Smooth the running herd and
+    // its close-up camera together between recorded frames.
+    if(a.encounter)p.herdTime=a.time+u*(b.time-a.time)
     if(u&&a.skiStance!=null&&b.skiStance!=null)p.skiStance=a.skiStance+u*(b.skiStance-a.skiStance)
     // Drive the mesh continuously between recorded simulation ticks,
     // keeping HUD time and the original contact event discrete.
